@@ -621,8 +621,12 @@ TEST_CASE("A new window keeps its own size over the obsolete size in its initial
     test::configure(state, [](Config& config) { config.appearance.border_width = 0; });
     // GTK 4 maps dialogs with a stale 1x1 program size in WM_NORMAL_HINTS.
     WindowObservation parent{ .id = 1 };
-    WindowObservation dialog{ .id = 2, .transient_for = 1, .geometry = Geometry{ 0, 0, 900, 600 },
-                              .size_hints = { .width = 1, .height = 1 } };
+    WindowObservation dialog{
+        .id = 2,
+        .transient_for = 1,
+        .geometry = Geometry{ 0, 0, 900, 600 },
+        .size_hints = { .width = 1, .height = 1 }
+    };
     state.admit(parent);
     state.admit(dialog);
     REQUIRE(floating_mode(state.require(2)));
