@@ -27,8 +27,7 @@ void WindowManager::complete_transition()
     bool revised = std::exchange(published_revision_, state_.revision()) != state_.revision();
 
     // An owed answer is written even when the published value is unchanged.
-    for (auto const& key : property_replies_)
-        properties_.erase(key);
+    for (auto const& key : property_replies_) properties_.erase(key);
 
     // Publication reads a frozen model.
     state_.freeze();

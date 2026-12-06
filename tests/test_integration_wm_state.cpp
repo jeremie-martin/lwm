@@ -415,8 +415,7 @@ void settle(X11Connection& conn, xcb_window_t window)
 {
     observe_title_after_events(conn, window);
     (void)get_input_focus(conn);
-    while (auto* event = xcb_poll_for_event(conn.get()))
-        free(event);
+    while (auto* event = xcb_poll_for_event(conn.get())) free(event);
 }
 
 // Counts the notifications answering requests sent since the last settle().
@@ -442,7 +441,10 @@ Answers answers(X11Connection& conn, xcb_window_t window, xcb_atom_t property)
 } // namespace
 
 // Wine waits for WM_STATE after XIconifyWindow and ignores focus until it arrives.
-TEST_CASE("Integration: a refused WM_CHANGE_STATE iconify is answered with NormalState", "[integration][wm_state][answers]")
+TEST_CASE(
+    "Integration: a refused WM_CHANGE_STATE iconify is answered with NormalState",
+    "[integration][wm_state][answers]"
+)
 {
     auto test_env = TestEnvironment::create();
     if (!test_env)
@@ -508,7 +510,10 @@ TEST_CASE("Integration: refused geometry requests are acknowledged", "[integrati
     send_wm_state_change(conn, w, 1, fullscreen);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w, fullscreen); }, kTimeout));
     send_client_message(conn, w, monitors, 0, 0, 0, 0);
-    REQUIRE(wait_for_condition([&]() { return read_property32(conn.get(), w, monitors, XCB_ATOM_CARDINAL).has_value(); }, kTimeout));
+    REQUIRE(wait_for_condition(
+        [&]() { return read_property32(conn.get(), w, monitors, XCB_ATOM_CARDINAL).has_value(); },
+        kTimeout
+    ));
     settle(conn, w);
 
     // The same monitors again change nothing.
