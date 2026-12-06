@@ -49,6 +49,7 @@ private:
         xcb_atom_t wm_state;
         xcb_atom_t wm_delete_window;
         xcb_atom_t wm_take_focus;
+        xcb_atom_t wm_change_state;
         xcb_atom_t wm_s0;
         xcb_atom_t lwm_command;
         xcb_atom_t lwm_reply;
@@ -91,6 +92,9 @@ private:
 
     // Obligations of the current operation that are not projections of state.
     std::set<xcb_window_t> configure_replies_;
+    // Properties a client request concerned. Each is rewritten even when State
+    // refused the request or nothing changed: clients such as Wine wait for it.
+    std::set<std::pair<xcb_window_t, xcb_atom_t>> property_replies_;
     bool restack_requested_ = false;
     bool monitors_dirty_ = false;
     // Republish window properties a client rewrote (urgency hints, shared

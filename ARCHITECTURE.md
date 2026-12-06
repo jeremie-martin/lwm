@@ -129,8 +129,9 @@ domain decisions.
 
 An operation is one dispatched X event (including an IPC request),
 a topology pass, or the startup scan. Handlers call `State` and retain only
-obligations the model cannot express: ConfigureRequest replies, forwarded restacks,
-and outputs forgotten after an external write.
+obligations the model cannot express: ConfigureRequest replies, property answers
+owed to state requests, forwarded restacks, and outputs forgotten after an external
+write.
 
 `complete_transition()` orders completion:
 

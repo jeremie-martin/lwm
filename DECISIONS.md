@@ -317,3 +317,16 @@ size, as i3 and dwm assume. Runtime size hints still resize floating windows; an
 initial hint size that differs from the window is no longer honored for clients that
 never configure themselves. Initial position hints are unchanged.
 
+## Answer every state request, including refusals (2026-12-06)
+
+Ignoring application minimize requests left them unanswered. Wine iconifies a
+fullscreen game that loses focus, then ignores focus until a `WM_STATE` notification
+answers it, so the game never received input again; it waits the same way on
+`_NET_WM_STATE` and on a `ConfigureNotify` after geometry requests. Completion now owes
+one write of the property a request concerns, and one acknowledgement of a geometry
+request, whatever `State` decided, as it already acknowledged ConfigureRequests. i3
+answers `WM_CHANGE_STATE` the same way. Honoring minimize was rejected: the 2026-10-06
+reasons stand. Wine restores a refused window as if the user had, and activates it
+with a pager request indistinguishable from `xdotool` or rofi; denying such requests
+would break those tools, so a fullscreen game that minimizes on focus loss takes focus
+back. The game's borderless mode is the remedy.

@@ -306,12 +306,19 @@ void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
     else if (e.type == ewmh->_NET_CLOSE_WINDOW && (client || state_.find_fixture(e.window)))
         close_window(e.window);
     else if (e.type == ewmh->_NET_WM_FULLSCREEN_MONITORS && client)
+    {
+        property_replies_.emplace(e.window, e.type);
+        configure_replies_.insert(e.window);
         state_.fullscreen_monitors(
             e.window,
             FullscreenMonitors{ e.data.data32[0], e.data.data32[1], e.data.data32[2], e.data.data32[3] }
         );
+    }
     else if (e.type == ewmh->_NET_WM_STATE)
         handle_wm_state_change(e);
+    // WM_CHANGE_STATE is answered with the WM_STATE State decides.
+    else if (e.type == atoms_.wm_change_state && (client || state_.find_fixture(e.window)))
+        property_replies_.emplace(e.window, atoms_.wm_state);
     else if (e.type == ewmh->_NET_CURRENT_DESKTOP)
     {
         LWM_LOG_DEBUG("_NET_CURRENT_DESKTOP request: desktop={}", e.data.data32[0]);
@@ -360,6 +367,8 @@ void WindowManager::handle_wm_state_change(xcb_client_message_event_t const& e)
     if (e.data.data32[0] > XCB_EWMH_WM_STATE_TOGGLE)
         return;
     xcb_atom_t const atoms[] = { e.data.data32[1], e.data.data32[2] };
+    if (state_.find(e.window))
+        property_replies_.emplace(e.window, ewmh_.get()->_NET_WM_STATE);
     state_.request_states(e.window, static_cast<StateChange>(e.data.data32[0]), ewmh_.states(atoms));
 }
 
@@ -375,6 +384,9 @@ void WindowManager::handle_moveresize_window(xcb_client_message_event_t const& e
         request.width = geometry_extent(e.data.data32[3]);
     if (flags & XCB_EWMH_MOVERESIZE_WINDOW_HEIGHT)
         request.height = geometry_extent(e.data.data32[4]);
+    // Like a ConfigureRequest, a processed request gets one acknowledgement.
+    if (state_.find(e.window))
+        configure_replies_.insert(e.window);
     state_.moveresize_request(e.window, request);
 }
 

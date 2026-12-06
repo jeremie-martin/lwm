@@ -3,11 +3,13 @@
  * @brief Integration tests for _NET_WM_STATE client message handling.
  *
  * Tests the WM's response to _NET_WM_STATE add/remove/toggle requests for:
- * above, below, skip_taskbar, skip_pager, demands_attention, modal.
+ * above, below, skip_taskbar, skip_pager, demands_attention, modal, and that
+ * refused or unchanged state and geometry requests still receive an answer.
  * These are black-box tests: create a window, send client messages, verify
  * the resulting EWMH state atoms.
  */
 
+#include "wm_observations.hpp"
 #include "x11_test_harness.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -380,6 +382,140 @@ TEST_CASE("Integration: _NET_WM_STATE handles two atoms in single message", "[in
     send_wm_state_change(conn, w, 0, skip_taskbar, skip_pager);
     REQUIRE(wait_for_condition([&]() { return !has_state(conn, w, skip_taskbar); }, kTimeout));
     REQUIRE(wait_for_condition([&]() { return !has_state(conn, w, skip_pager); }, kTimeout));
+
+    destroy_window(conn, w);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Answers to refused and unchanged requests
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+// A client that sent requests, as Wine does: it watches its window's properties and
+// structure and waits for an answer to each request.
+xcb_window_t create_requesting_client(X11Connection& conn)
+{
+    xcb_window_t window = create_window(conn, 10, 10, 200, 200);
+    uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+    xcb_change_window_attributes(conn.get(), window, XCB_CW_EVENT_MASK, &events);
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    return window;
+}
+
+struct Answers
+{
+    size_t properties = 0;
+    size_t configures = 0;
+};
+
+// Discards notifications of everything the WM processed so far.
+void settle(X11Connection& conn, xcb_window_t window)
+{
+    observe_title_after_events(conn, window);
+    (void)get_input_focus(conn);
+    while (auto* event = xcb_poll_for_event(conn.get()))
+        free(event);
+}
+
+// Counts the notifications answering requests sent since the last settle().
+Answers answers(X11Connection& conn, xcb_window_t window, xcb_atom_t property)
+{
+    observe_title_after_events(conn, window);
+    (void)get_input_focus(conn);
+    Answers result;
+    while (auto* event = xcb_poll_for_event(conn.get()))
+    {
+        uint8_t type = event->response_type & ~0x80;
+        auto const* notify = reinterpret_cast<xcb_property_notify_event_t const*>(event);
+        auto const* configure = reinterpret_cast<xcb_configure_notify_event_t const*>(event);
+        if (type == XCB_PROPERTY_NOTIFY && notify->window == window && notify->atom == property)
+            ++result.properties;
+        else if (type == XCB_CONFIGURE_NOTIFY && configure->window == window)
+            ++result.configures;
+        free(event);
+    }
+    return result;
+}
+
+} // namespace
+
+// Wine waits for WM_STATE after XIconifyWindow and ignores focus until it arrives.
+TEST_CASE("Integration: a refused WM_CHANGE_STATE iconify is answered with NormalState", "[integration][wm_state][answers]")
+{
+    auto test_env = TestEnvironment::create();
+    if (!test_env)
+        SKIP("Test environment not available");
+    auto& conn = test_env->conn;
+    xcb_atom_t wm_state = intern_atom(conn.get(), "WM_STATE");
+    xcb_atom_t change_state = intern_atom(conn.get(), "WM_CHANGE_STATE");
+    xcb_window_t w = create_requesting_client(conn);
+    settle(conn, w);
+
+    send_client_message(conn, w, change_state, XCB_ICCCM_WM_STATE_ICONIC);
+    CHECK(answers(conn, w, wm_state).properties == 1);
+    CHECK(get_wm_state(conn, w, wm_state) == XCB_ICCCM_WM_STATE_NORMAL);
+    CHECK_FALSE(is_hidden(conn, w));
+
+    destroy_window(conn, w);
+}
+
+TEST_CASE("Integration: refused and unchanged _NET_WM_STATE requests are answered", "[integration][wm_state][answers]")
+{
+    auto test_env = TestEnvironment::create();
+    if (!test_env)
+        SKIP("Test environment not available");
+    auto& conn = test_env->conn;
+    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
+    xcb_atom_t hidden = intern_atom(conn.get(), "_NET_WM_STATE_HIDDEN");
+    xcb_atom_t above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
+    xcb_window_t w = create_requesting_client(conn);
+    send_wm_state_change(conn, w, 1, above);
+    REQUIRE(wait_for_condition([&]() { return has_state(conn, w, above); }, kTimeout));
+    settle(conn, w);
+
+    send_wm_state_change(conn, w, 1, hidden);
+    CHECK(answers(conn, w, net_wm_state).properties == 1);
+    CHECK_FALSE(has_state(conn, w, hidden));
+
+    send_wm_state_change(conn, w, 1, above);
+    CHECK(answers(conn, w, net_wm_state).properties == 1);
+    CHECK(has_state(conn, w, above));
+
+    destroy_window(conn, w);
+}
+
+TEST_CASE("Integration: refused geometry requests are acknowledged", "[integration][wm_state][answers]")
+{
+    auto test_env = TestEnvironment::create();
+    if (!test_env)
+        SKIP("Test environment not available");
+    auto& conn = test_env->conn;
+    xcb_atom_t moveresize = intern_atom(conn.get(), "_NET_MOVERESIZE_WINDOW");
+    xcb_atom_t monitors = intern_atom(conn.get(), "_NET_WM_FULLSCREEN_MONITORS");
+    xcb_atom_t fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
+    xcb_window_t w = create_requesting_client(conn);
+    auto tiled = require_window_geometry(conn, w);
+    settle(conn, w);
+
+    // A tiled client cannot move itself.
+    constexpr uint32_t flags = (1u << 8) | (1u << 9); // x and y
+    send_client_message(conn, w, moveresize, flags, 5, 5);
+    CHECK(answers(conn, w, XCB_NONE).configures == 1);
+    CHECK(require_window_geometry(conn, w).x == tiled.x);
+
+    send_wm_state_change(conn, w, 1, fullscreen);
+    REQUIRE(wait_for_condition([&]() { return has_state(conn, w, fullscreen); }, kTimeout));
+    send_client_message(conn, w, monitors, 0, 0, 0, 0);
+    REQUIRE(wait_for_condition([&]() { return read_property32(conn.get(), w, monitors, XCB_ATOM_CARDINAL).has_value(); }, kTimeout));
+    settle(conn, w);
+
+    // The same monitors again change nothing.
+    send_client_message(conn, w, monitors, 0, 0, 0, 0);
+    auto result = answers(conn, w, monitors);
+    CHECK(result.properties == 1);
+    CHECK(result.configures == 1);
 
     destroy_window(conn, w);
 }

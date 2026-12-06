@@ -14,7 +14,8 @@ namespace lwm {
 // Compare complete projections with prior output, so mutations need no change lists.
 void WindowManager::complete_transition()
 {
-    bool obligations = !configure_replies_.empty() || restack_requested_ || republish_properties_;
+    bool obligations =
+        !configure_replies_.empty() || !property_replies_.empty() || restack_requested_ || republish_properties_;
     if (!obligations && state_.revision() == published_revision_)
         return;
 
@@ -24,6 +25,10 @@ void WindowManager::complete_transition()
     auto fullscreen = state_.fullscreen_visibility();
     // Root properties derive from State alone; obligations without a revision leave them.
     bool revised = std::exchange(published_revision_, state_.revision()) != state_.revision();
+
+    // An owed answer is written even when the published value is unchanged.
+    for (auto const& key : property_replies_)
+        properties_.erase(key);
 
     // Publication reads a frozen model.
     state_.freeze();
@@ -65,6 +70,7 @@ void WindowManager::complete_transition()
     state_.thaw();
 
     configure_replies_.clear();
+    property_replies_.clear();
     restack_requested_ = false;
     republish_properties_ = false;
     LWM_ASSERT_INVARIANTS(state_);
@@ -241,7 +247,7 @@ void WindowManager::publish_states(StateUpdates const& updates)
             : std::optional<std::string_view>{
                   { reinterpret_cast<char const*>(atoms.data()), atoms.size() * sizeof(xcb_atom_t) }
         };
-        auto sequence = std::ranges::equal(atoms, previous)
+        auto sequence = std::ranges::equal(atoms, previous) && !property_replies_.contains({ window, property })
             ? std::optional{ cookies[i].sequence }
             : write_property(window, property, XCB_ATOM_ATOM, 32, bytes);
         if (sequence)

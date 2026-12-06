@@ -47,6 +47,7 @@ void WindowManager::intern_atoms()
         { "WM_STATE", &atoms_.wm_state },
         { "WM_DELETE_WINDOW", &atoms_.wm_delete_window },
         { "WM_TAKE_FOCUS", &atoms_.wm_take_focus },
+        { "WM_CHANGE_STATE", &atoms_.wm_change_state },
         { "WM_S0", &atoms_.wm_s0 },
         { command::command_atom, &atoms_.lwm_command },
         { command::reply_atom, &atoms_.lwm_reply },
