@@ -38,12 +38,14 @@ inline Topology::Output output(std::string name, int16_t x = 0)
 inline void outputs(State& state, std::vector<Topology::Output> outputs)
 {
     Geometry screen;
+    std::vector<Geometry> heads;
     for (auto const& output : outputs)
     {
         screen.width = std::max<uint16_t>(screen.width, geometry_extent(output.geometry.x + output.geometry.width));
         screen.height = std::max<uint16_t>(screen.height, geometry_extent(output.geometry.y + output.geometry.height));
+        heads.push_back(output.geometry);
     }
-    state.replace_topology({ std::move(outputs), screen });
+    state.replace_topology({ std::move(outputs), screen, std::move(heads) });
 }
 
 // Numeric workspace names, as many as the workspace count.

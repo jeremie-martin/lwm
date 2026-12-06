@@ -164,13 +164,25 @@ TEST_CASE("Root extent changes reconcile only the workarea-dependent interaction
     }
     state.settle();
     // This extent does not move the reservation's right boundary.
-    state.replace_topology({ { test::output("M0") }, { 0, 0, 1000, 900 } });
+    state.replace_topology(
+        {
+            { test::output("M0") },
+            { 0, 0, 1000, 900 },
+            { test::output("M0").geometry }
+    }
+    );
     CHECK(state.working_area(state.monitors()[0]).width == 900);
     state.settle();
     REQUIRE(state.drag());
     auto revision = state.revision();
     // Enlarging the root moves its right edge beyond the unchanged output.
-    state.replace_topology({ { test::output("M0") }, { 0, 0, 1200, 900 } });
+    state.replace_topology(
+        {
+            { test::output("M0") },
+            { 0, 0, 1200, 900 },
+            { test::output("M0").geometry }
+    }
+    );
     CHECK(state.working_area(state.monitors()[0]).width == 1000);
     CHECK(state.revision() > revision);
     state.settle();

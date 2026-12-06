@@ -802,6 +802,14 @@ void State::replace_topology(Topology topology)
     if (!(screen_ == topology.screen))
         mutated();
     screen_ = topology.screen;
+    // Renumbered heads change what index-based monitor hints name.
+    if (heads_ != topology.heads)
+    {
+        mutated();
+        if (!heads_.empty())
+            for (auto& [id, c] : clients_) c.fullscreen_monitors.reset();
+        heads_ = std::move(topology.heads);
+    }
     rebind(std::move(topology.outputs));
 }
 

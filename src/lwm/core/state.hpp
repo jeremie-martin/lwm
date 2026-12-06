@@ -335,6 +335,7 @@ private:
 
     Config config_;
     Geometry screen_;
+    std::vector<Geometry> heads_;
     Clients clients_;
     Fixtures fixtures_;
     std::vector<Monitor> monitors_;

@@ -453,6 +453,8 @@ struct Topology
     };
     std::vector<Output> outputs;
     Geometry screen;
+    // Xinerama heads in server order, the index space of EWMH monitor indices.
+    std::vector<Geometry> heads;
 };
 
 // The workspace graph and output identity survive exec. Workareas are derived

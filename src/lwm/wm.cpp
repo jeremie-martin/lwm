@@ -10,6 +10,7 @@
 #include <spawn.h>
 #include <unistd.h>
 #include <xcb/xcb_icccm.h>
+#include <xcb/xinerama.h>
 
 namespace lwm {
 
@@ -229,6 +230,17 @@ Topology WindowManager::discover_topology()
     if (outputs.empty())
         outputs.push_back({ "default", topology.screen });
     std::ranges::stable_sort(outputs, { }, [](auto const& output) { return output.geometry.x; });
+    // Servers list Xinerama heads primary first, unlike LWM's monitor order.
+    if (auto const* xinerama = xcb_get_extension_data(conn_.get(), &xcb_xinerama_id); xinerama && xinerama->present)
+        if (auto screens =
+                reply(xcb_xinerama_query_screens_reply(conn_.get(), xcb_xinerama_query_screens(conn_.get()), nullptr)))
+        {
+            auto const* heads = xcb_xinerama_query_screens_screen_info(screens.get());
+            for (int i = 0; i < xcb_xinerama_query_screens_screen_info_length(screens.get()); ++i)
+                topology.heads.push_back({ heads[i].x_org, heads[i].y_org, heads[i].width, heads[i].height });
+        }
+    if (topology.heads.empty())
+        for (auto const& output : outputs) topology.heads.push_back(output.geometry);
     return topology;
 }
 

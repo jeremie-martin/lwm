@@ -669,3 +669,38 @@ TEST_CASE(
     destroy_window(conn, behind);
     destroy_window(conn, owner);
 }
+
+TEST_CASE(
+    "Integration: fullscreen monitor indices name Xinerama heads, primary first",
+    "[integration][fullscreen][multioutput][.multioutput]"
+)
+{
+    auto* server = std::getenv("LWM_TEST_XSERVER");
+    if (!server || std::strcmp(server, "Xorg") != 0)
+        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    auto env = TestEnvironment::create();
+    REQUIRE(env);
+    RestoreOutputs restore;
+    auto& conn = env->conn;
+    randr({ "--addmode", "DUMMY1", "1280x720" });
+    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0", "--primary" });
+    REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
+
+    auto window = create_window(conn, 20, 20, 200, 150);
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window, timeout));
+    auto net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
+    auto hint = intern_atom(conn.get(), "_NET_WM_FULLSCREEN_MONITORS");
+    send_client_message(conn, window, net_wm_state, 1, intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN"));
+    // Head 0 is the primary DUMMY1, LWM's second monitor from the left.
+    send_client_message(conn, window, hint, 0, 0, 0, 0);
+    REQUIRE(wait_for_condition(
+        [&] { return require_window_geometry(conn, window) == lwm::Geometry{ 1280, 0, 1280, 720 }; },
+        timeout
+    ));
+
+    // A new primary renumbers the heads, so the stale hint is dropped.
+    randr({ "--output", "DUMMY0", "--primary" });
+    REQUIRE(wait_for_condition([&] { return !read_property32(conn.get(), window, hint, XCB_ATOM_CARDINAL); }, timeout));
+    CHECK(require_window_geometry(conn, window) == lwm::Geometry{ 0, 0, 1280, 720 });
+}

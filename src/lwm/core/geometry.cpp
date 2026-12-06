@@ -119,14 +119,14 @@ Geometry State::normal_geometry(Client const& client) const
     return slots[static_cast<size_t>(position - windows.begin())];
 }
 
-// _NET_WM_FULLSCREEN_MONITORS spans the bounds of its existing edge monitors.
+// _NET_WM_FULLSCREEN_MONITORS spans the bounds of its existing edge heads.
 Geometry State::fullscreen_geometry(Client const& client) const
 {
     std::vector<Geometry> edges;
     if (auto const& spec = client.fullscreen_monitors)
         for (auto index : { spec->top, spec->bottom, spec->left, spec->right })
-            if (index < monitors_.size())
-                edges.push_back(monitors_[index].geometry);
+            if (index < heads_.size())
+                edges.push_back(heads_[index]);
     return bounds(edges).value_or(monitors_[client.monitor].geometry);
 }
 
