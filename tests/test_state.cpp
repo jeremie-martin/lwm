@@ -615,6 +615,22 @@ TEST_CASE("Window size requests share clipped normal geometry across presentatio
     CHECK(normal() == Geometry{ 30, 20, 13, 11 });
 }
 
+TEST_CASE("A new window keeps its own size over the obsolete size in its initial hints", "[state][floating][admission]")
+{
+    auto state = test::state();
+    test::configure(state, [](Config& config) { config.appearance.border_width = 0; });
+    // GTK 4 maps dialogs with a stale 1x1 program size in WM_NORMAL_HINTS.
+    WindowObservation parent{ .id = 1 };
+    WindowObservation dialog{ .id = 2, .transient_for = 1, .geometry = Geometry{ 0, 0, 900, 600 },
+                              .size_hints = { .width = 1, .height = 1 } };
+    state.admit(parent);
+    state.admit(dialog);
+    REQUIRE(floating_mode(state.require(2)));
+    auto geometry = floating_mode(state.require(2))->geometry;
+    CHECK(geometry.width == 900);
+    CHECK(geometry.height == 600);
+}
+
 TEST_CASE("Runtime position hints distinguish assigned desktops from WM publication", "[state][floating][monitor]")
 {
     auto state = test::state(2);
@@ -977,7 +993,8 @@ TEST_CASE("Initial geometry rules override hints after monitor relocation in bot
             CHECK(state.require(2).monitor == 1);
             CHECK(state.require(2).workspace == 2);
             REQUIRE(floating_mode(state.require(2)));
-            Geometry expected = geometry_rule == 0 ? Geometry{ 1415, 345, 170, 110 }
+            // The initial hint size is obsolete; the observed 200x100 rectangle is kept.
+            Geometry expected = geometry_rule == 0 ? Geometry{ 1400, 350, 200, 100 }
                 : geometry_rule == 1 ? Geometry{ 1100, 200, 210, 140 } : Geometry{ 1395, 330, 210, 140 };
             CHECK(floating_mode(state.require(2))->geometry == expected);
             state.settle();

@@ -1092,9 +1092,18 @@ apply = { floating = true }
     auto& conn = env->conn;
     auto window = create_window(conn, 10, 10, 300, 200);
     set_window_wm_class(conn, window, "test", "HugeHints");
-    set_wm_normal_hints(conn, window, 10, 10, 65536, 32);
     map_window(conn, window);
     REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    // Initial hint sizes are obsolete; runtime hints resize.
+    set_wm_normal_hints(conn, window, 10, 10, 65536, 32);
+    REQUIRE(wait_for_condition(
+        [&]
+        {
+            auto g = get_window_geometry(conn, window);
+            return g && g->height == 32;
+        },
+        kTimeout
+    ));
     auto geometry = get_window_geometry(conn, window);
     REQUIRE(geometry);
     CHECK(geometry->width == kWidestFramedWindow);

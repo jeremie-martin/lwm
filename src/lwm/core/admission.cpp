@@ -241,8 +241,10 @@ void State::size_hints(xcb_window_t id, SizeHints hints, std::optional<Geometry>
         request_geometry(id, resolve_geometry(id, *placement, unmanaged_parent));
 }
 
-// Initial hints choose a monitor and an origin or anchor. Later size-only
-// updates keep the origin. Transients accept only user-supplied positions.
+// Initial hints choose a monitor and an origin or anchor; the size is the window's
+// own: ICCCM 2.0 made the hint's width and height obsolete, and GTK 4 maps dialogs
+// with a stale 1x1 there. Later size-only updates resize and keep the origin.
+// Transients accept only user-supplied positions.
 std::optional<State::PlacementGeometry> State::size_hint_geometry(xcb_window_t id, SizeHints const& hints, bool initial)
 {
     auto const& client = require(id);
@@ -250,7 +252,7 @@ std::optional<State::PlacementGeometry> State::size_hint_geometry(xcb_window_t i
     if (!floating)
         return std::nullopt;
     bool anchored = client.transient_for != XCB_NONE;
-    auto rectangle = resize_frame(client, floating->geometry, hints.width, hints.height);
+    auto rectangle = initial ? floating->geometry : resize_frame(client, floating->geometry, hints.width, hints.height);
     auto position = hints.user_position ? hints.user_position : anchored ? std::nullopt : hints.program_position;
     bool center = initial;
     if (position)

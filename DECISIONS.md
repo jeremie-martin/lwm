@@ -307,3 +307,13 @@ would reuse the predecessor's client slot and window IDs, which tests and watche
 to tell WM lifetimes apart. The `restart_resources` CTest probe guards the
 empty-server case.
 
+## Size new windows from their geometry, not their hints (2026-12-04)
+
+Admission used to resize a floating window to the width and height in its initial
+`WM_NORMAL_HINTS`. ICCCM 2.0 made those fields obsolete, and GTK 4 maps every dialog
+with `PSize` and a stale 1x1 there before replacing the hints, so file choosers opened
+as a single pixel. The window's own rectangle at map time is the client's intended
+size, as i3 and dwm assume. Runtime size hints still resize floating windows; an
+initial hint size that differs from the window is no longer honored for clients that
+never configure themselves. Initial position hints are unchanged.
+
