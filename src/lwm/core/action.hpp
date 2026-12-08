@@ -2,7 +2,6 @@
 
 #include "lwm/core/types.hpp"
 #include <string>
-#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -11,122 +10,39 @@ namespace lwm {
 // Operations shared by bindings and IPC, with one executor. Each input surface
 // exposes its own subset.
 namespace action {
-struct Kill
+
+// Each tag gives its action a distinct type, with one optional argument.
+template <typename Tag, typename T = std::monostate, auto... Defaults> struct Of
 {
-    bool operator==(Kill const&) const = default;
+    T value{ Defaults... };
+    bool operator==(Of const&) const = default;
 };
-struct ReloadConfig
-{
-    bool operator==(ReloadConfig const&) const = default;
-};
-// Exec-restarts the WM; an empty binary means the running one.
-struct Restart
-{
-    std::string binary;
-    bool operator==(Restart const&) const = default;
-};
-struct Spawn
-{
-    std::vector<std::string> argv;
-    bool operator==(Spawn const&) const = default;
-};
-struct ToggleFullscreen
-{
-    bool operator==(ToggleFullscreen const&) const = default;
-};
-struct ToggleFloat
-{
-    bool operator==(ToggleFloat const&) const = default;
-};
-// Steps through recently used windows; forward is the next older one.
-struct FocusCycle
-{
-    bool forward = true;
-    bool operator==(FocusCycle const&) const = default;
-};
-struct FocusWindow
-{
-    uint32_t window = 0;
-    bool operator==(FocusWindow const&) const = default;
-};
-struct FocusMonitor
-{
-    int direction = 1;
-    bool operator==(FocusMonitor const&) const = default;
-};
-struct MoveToMonitor
-{
-    int direction = 1;
-    bool operator==(MoveToMonitor const&) const = default;
-};
-struct SwitchWorkspace
-{
-    size_t workspace = 0;
-    bool operator==(SwitchWorkspace const&) const = default;
-};
-struct ToggleWorkspace
-{
-    bool operator==(ToggleWorkspace const&) const = default;
-};
-// Switches to the adjacent workspace with wraparound.
-struct CycleWorkspace
-{
-    int step = 1;
-    bool operator==(CycleWorkspace const&) const = default;
-};
-struct MoveToWorkspace
-{
-    size_t workspace = 0;
-    bool operator==(MoveToWorkspace const&) const = default;
-};
-// Swaps the active tile with the one `offset` positions away, with wraparound.
-struct SwapTile
-{
-    int offset = 1;
-    bool operator==(SwapTile const&) const = default;
-};
-struct SetLayout
-{
-    LayoutStrategy strategy = LayoutStrategy::MasterStack;
-    bool operator==(SetLayout const&) const = default;
-};
-struct SetRatio
-{
-    double value = 0.5;
-    bool operator==(SetRatio const&) const = default;
-};
-struct AdjustRatio
-{
-    double delta = 0;
-    bool operator==(AdjustRatio const&) const = default;
-};
-struct ResetRatios
-{
-    bool operator==(ResetRatios const&) const = default;
-};
-struct ScratchpadStash
-{
-    bool operator==(ScratchpadStash const&) const = default;
-};
-struct ScratchpadCycle
-{
-    bool operator==(ScratchpadCycle const&) const = default;
-};
-struct ScratchpadToggle
-{
-    std::string name;
-    bool operator==(ScratchpadToggle const&) const = default;
-};
-struct ScratchpadCancelLaunch
-{
-    std::string name;
-    bool operator==(ScratchpadCancelLaunch const&) const = default;
-};
-struct NotifyAttention
-{
-    uint32_t window = 0;
-    bool operator==(NotifyAttention const&) const = default;
-};
+
+using Kill = Of<struct KillTag>;
+using ReloadConfig = Of<struct ReloadConfigTag>;
+using Restart = Of<struct RestartTag, std::string>;          ///< Binary to exec; empty means the running one
+using Spawn = Of<struct SpawnTag, std::vector<std::string>>; ///< argv
+using ToggleFullscreen = Of<struct ToggleFullscreenTag>;
+using ToggleFloat = Of<struct ToggleFloatTag>;
+using FocusCycle = Of<struct FocusCycleTag, bool, true>; ///< Through recent windows; true steps to the next older one
+using FocusWindow = Of<struct FocusWindowTag, uint32_t>;
+using FocusMonitor = Of<struct FocusMonitorTag, int, 1>;   ///< Direction
+using MoveToMonitor = Of<struct MoveToMonitorTag, int, 1>; ///< Direction
+using SwitchWorkspace = Of<struct SwitchWorkspaceTag, size_t>;
+using ToggleWorkspace = Of<struct ToggleWorkspaceTag>;
+using CycleWorkspace = Of<struct CycleWorkspaceTag, int, 1>; ///< Step, with wraparound
+using MoveToWorkspace = Of<struct MoveToWorkspaceTag, size_t>;
+using SwapTile = Of<struct SwapTileTag, int, 1>; ///< Offset to the other tile, with wraparound
+using SetLayout = Of<struct SetLayoutTag, LayoutStrategy, LayoutStrategy::MasterStack>;
+using SetRatio = Of<struct SetRatioTag, double, 0.5>;
+using AdjustRatio = Of<struct AdjustRatioTag, double>;
+using ResetRatios = Of<struct ResetRatiosTag>;
+using ScratchpadStash = Of<struct ScratchpadStashTag>;
+using ScratchpadCycle = Of<struct ScratchpadCycleTag>;
+using ScratchpadToggle = Of<struct ScratchpadToggleTag, std::string>;             ///< Name
+using ScratchpadCancelLaunch = Of<struct ScratchpadCancelLaunchTag, std::string>; ///< Name
+using NotifyAttention = Of<struct NotifyAttentionTag, uint32_t>;                  ///< Window
+
 } // namespace action
 
 using Action = std::variant<

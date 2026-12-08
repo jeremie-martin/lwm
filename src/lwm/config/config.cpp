@@ -249,11 +249,11 @@ Action parse_binding(schema::BindAction const& input, std::string const& context
     // Resolve configuration references now; execution still checks live state.
     std::visit(
         Overloaded{
-            [&](action::SwitchWorkspace const& a) { parse_workspace_index(a.workspace, context, config.workspaces.size()); },
-            [&](action::MoveToWorkspace const& a) { parse_workspace_index(a.workspace, context, config.workspaces.size()); },
+            [&](action::SwitchWorkspace const& a) { parse_workspace_index(a.value, context, config.workspaces.size()); },
+            [&](action::MoveToWorkspace const& a) { parse_workspace_index(a.value, context, config.workspaces.size()); },
             [&](action::SetRatio const& a) { parse_ratio(a.value, context, config.layout); },
-            [&](action::ScratchpadToggle const& a) { require_scratchpad(a.name, context, config); },
-            [&](action::ScratchpadCancelLaunch const& a) { require_scratchpad(a.name, context, config); },
+            [&](action::ScratchpadToggle const& a) { require_scratchpad(a.value, context, config); },
+            [&](action::ScratchpadCancelLaunch const& a) { require_scratchpad(a.value, context, config); },
             [](auto const&) { }
         },
         *operation

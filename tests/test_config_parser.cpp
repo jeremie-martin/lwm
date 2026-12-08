@@ -106,7 +106,7 @@ apply = { floating = true, geometry = { } }
     REQUIRE(action_as<action::Spawn>(cfg.keybinds.at({ XCB_MOD_MASK_4, XK_Return })) != nullptr);
     auto const* scratchpad_action = action_as<action::ScratchpadToggle>(cfg.keybinds.at({ XCB_MOD_MASK_4, XK_u }));
     REQUIRE(scratchpad_action != nullptr);
-    REQUIRE(scratchpad_action->name == "term");
+    REQUIRE(scratchpad_action->value == "term");
     REQUIRE(cfg.rules.size() == 1);
 }
 
@@ -491,7 +491,7 @@ keys = ["F1", "F2"])");
     CHECK(moves == 2); // Modifier order does not matter.
     auto const& action = loaded->keybinds.at({ XCB_MOD_MASK_4 | XCB_MOD_MASK_SHIFT, XK_F2 });
     REQUIRE(std::holds_alternative<action::MoveToWorkspace>(action));
-    CHECK(std::get<action::MoveToWorkspace>(action).workspace == 1);
+    CHECK(std::get<action::MoveToWorkspace>(action).value == 1);
 
     for (std::string combo : { "super+", "super++a", "+a", "super+super+a", "ctrl+control+a", "unknown+a" })
     {
@@ -762,7 +762,7 @@ match = {class = 'Term'}
 )");
     REQUIRE(loaded);
     std::vector<std::string> literal{ "/bin/printf", "%s", "", "$HOME; two words" };
-    CHECK(std::get<action::Spawn>(loaded->keybinds.at({ 0, XK_F1 })).argv == literal);
+    CHECK(std::get<action::Spawn>(loaded->keybinds.at({ 0, XK_F1 })).value == literal);
     CHECK(loaded->scratchpads.front().spawn == std::vector<std::string>{ "sh", "-c", "printf \"%s\" \"$HOME\"" });
     auto rejected = load_from_string(R"([binds]
 'F1' = ["true", "a\u0000b"]

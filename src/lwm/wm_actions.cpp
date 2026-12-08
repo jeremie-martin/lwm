@@ -34,15 +34,15 @@ Result WindowManager::execute(Action const& action, std::string_view source, xcb
                 LWM_LOG_INFO(
                     "Restart requested: source={} binary={}",
                     source,
-                    restart.binary.empty() ? "current" : restart.binary
+                    restart.value.empty() ? "current" : restart.value
                 );
-                restart_binary_ = restart.binary;
+                restart_binary_ = restart.value;
                 stop_ = RunResult::Restart;
                 return { };
             },
             [&](Spawn const& spawn) -> Result
             {
-                if (!launch_program(spawn.argv, source))
+                if (!launch_program(spawn.value, source))
                     return fail("launch failed");
                 return { };
             },
@@ -51,43 +51,43 @@ Result WindowManager::execute(Action const& action, std::string_view source, xcb
             [&](ToggleFloat const&) { return on_active([&] { state_.toggle_floating(active); }); },
             [&](FocusCycle const& cycle) -> Result
             {
-                if (!state_.cycle_focus(cycle.forward))
+                if (!state_.cycle_focus(cycle.value))
                     return fail("no focus candidates");
                 return { };
             },
             [&](FocusWindow const& focus) -> Result
             {
-                if (!state_.find(focus.window))
+                if (!state_.find(focus.value))
                     return fail("unknown window");
-                state_.focus(focus.window);
-                if (state_.active_window() != focus.window)
+                state_.focus(focus.value);
+                if (state_.active_window() != focus.value)
                     return fail("focus request refused");
                 return { };
             },
             [&](FocusMonitor const& focus)
             {
-                if (state_.focus_adjacent_monitor(focus.direction))
+                if (state_.focus_adjacent_monitor(focus.value))
                     warp_to_monitor(state_.monitors()[state_.focused_monitor()]);
             },
             [&](MoveToMonitor const& move)
             {
                 return on_active([&] {
-                    if (state_.move_to_monitor(move.direction))
+                    if (state_.move_to_monitor(move.value))
                         warp_to_monitor(state_.monitors()[state_.require(active).monitor]);
                 });
             },
             [&](SwitchWorkspace const& target) -> Result
             {
-                return state_.switch_workspace(monitor, target.workspace).transform([](bool) { });
+                return state_.switch_workspace(monitor, target.value).transform([](bool) { });
             },
             [&](ToggleWorkspace const&) { state_.toggle_workspace(); },
-            [&](CycleWorkspace const& cycle) { state_.cycle_workspace(cycle.step); },
+            [&](CycleWorkspace const& cycle) { state_.cycle_workspace(cycle.value); },
             [&](MoveToWorkspace const& target) -> Result
             {
-                return on_active([&] { return state_.relocate(active, state_.require(active).monitor, target.workspace); });
+                return on_active([&] { return state_.relocate(active, state_.require(active).monitor, target.value); });
             },
-            [&](SwapTile const& swap) { state_.swap_tile(swap.offset); },
-            [&](SetLayout const& layout) { state_.layout(monitor, layout.strategy); },
+            [&](SwapTile const& swap) { state_.swap_tile(swap.value); },
+            [&](SetLayout const& layout) { state_.layout(monitor, layout.value); },
             [&](SetRatio const& ratio) -> Result
             {
                 if (!state_.set_ratio(ratio.value))
@@ -98,34 +98,34 @@ Result WindowManager::execute(Action const& action, std::string_view source, xcb
                 }
                 return { };
             },
-            [&](AdjustRatio const& adjust) { state_.adjust_ratio(adjust.delta); },
+            [&](AdjustRatio const& adjust) { state_.adjust_ratio(adjust.value); },
             [&](ResetRatios const&) { state_.reset_ratios(monitor); },
             [&](ScratchpadStash const&) { return on_active([&] { state_.stash(active); }); },
             [&](ScratchpadCycle const&) { state_.cycle_scratchpad_pool(); },
             // A pending launch begins only after process creation succeeds.
             [&](ScratchpadToggle const& toggle) -> Result
             {
-                auto launch = state_.toggle_scratchpad(toggle.name);
+                auto launch = state_.toggle_scratchpad(toggle.value);
                 if (!launch)
                     return fail(launch.error());
                 if (*launch && !launch_program((*launch)->spawn, "scratchpad"))
                     return fail("launch failed");
                 if (*launch)
-                    state_.scratchpad_pending(toggle.name, true);
+                    state_.scratchpad_pending(toggle.value, true);
                 return { };
             },
             [&](ScratchpadCancelLaunch const& cancel) -> Result
             {
-                if (!state_.named_scratchpad(cancel.name))
-                    return fail("unknown scratchpad: " + cancel.name);
-                state_.scratchpad_pending(cancel.name, false);
+                if (!state_.named_scratchpad(cancel.value))
+                    return fail("unknown scratchpad: " + cancel.value);
+                state_.scratchpad_pending(cancel.value, false);
                 return { };
             },
             [&](NotifyAttention const& attention) -> Result
             {
-                if (!state_.find(attention.window))
+                if (!state_.find(attention.value))
                     return fail("unknown window");
-                state_.urgency(attention.window, &Urgency::wm, true);
+                state_.urgency(attention.value, &Urgency::wm, true);
                 return { };
             },
     };
