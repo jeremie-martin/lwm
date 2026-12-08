@@ -1,0 +1,16 @@
+# Bug patterns only: no size or complexity limits.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -bugprone-signed-bitwise,
+  cppcoreguidelines-narrowing-conversions,
+  misc-redundant-expression,
+  misc-unused-parameters,
+  misc-unused-using-decls,
+  performance-*,
+  -performance-enum-size
+HeaderFilterRegex: 'src/(lwm|app)/.*'
+CheckOptions:
+  bugprone-switch-missing-default-case.IgnoreEnums: true

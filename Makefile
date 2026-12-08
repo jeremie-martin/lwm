@@ -5,7 +5,7 @@ TEST_BUILD_TYPE ?= Debug
 CMAKE ?= cmake
 NPROC ?= $(shell nproc)
 
-.PHONY: all build release debug test install uninstall clean distclean help
+.PHONY: all build release debug test lint install uninstall clean distclean help
 all release: build
 
 build:
@@ -20,6 +20,11 @@ test: override CMAKE_OPTIONS += -DBUILD_TESTING=ON
 test: build
 	@LWM_TEST_REQUIRE_X11=1 ctest --test-dir "$(BUILD_DIR)" -C $(BUILD_TYPE) --output-on-failure --no-tests=error
 
+# clang-tidy cannot parse the three translation units that use GCC reflection.
+lint: build
+	@git ls-files -z -- 'src/*.cpp' ':!src/lwm/config/config.cpp' ':!src/lwm/core/restart.cpp' ':!src/lwm/wm_ipc.cpp' \
+		| xargs -0 -P $(NPROC) -n 1 clang-tidy --quiet -p "$(BUILD_DIR)"
+
 install: build
 	@$(CMAKE) --install "$(BUILD_DIR)" --config $(BUILD_TYPE)
 
@@ -33,6 +38,7 @@ help:
 	@echo "make [build|release]  Release build"
 	@echo "make debug            Debug build with invariant checks"
 	@echo "make test             Debug build and all CTest checks"
+	@echo "make lint             clang-tidy bug-pattern checks"
 	@echo "make install          Install under CMAKE_INSTALL_PREFIX"
 	@echo "make uninstall        Remove files recorded by this build"
 	@echo "make clean            Remove BUILD_DIR"
