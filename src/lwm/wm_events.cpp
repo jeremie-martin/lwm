@@ -3,30 +3,27 @@
 #include "lwm/core/classification.hpp"
 #include "lwm/core/log.hpp"
 #include "wm.hpp"
+#include <cstddef>
+#include <cstring>
 #include <xcb/xcb_icccm.h>
 
 namespace lwm {
 
 namespace {
 
-uint32_t event_time(uint8_t type, xcb_generic_event_t const& event)
+// Only the fields a ConfigureWindow value mask names are requested.
+GeometryRequest geometry_request(uint32_t mask, int64_t x, int64_t y, int64_t width, int64_t height)
 {
-    switch (type)
-    {
-        case XCB_KEY_PRESS:
-        case XCB_KEY_RELEASE:
-            return reinterpret_cast<xcb_key_press_event_t const&>(event).time;
-        case XCB_BUTTON_PRESS:
-        case XCB_BUTTON_RELEASE:
-            return reinterpret_cast<xcb_button_press_event_t const&>(event).time;
-        case XCB_MOTION_NOTIFY:
-            return reinterpret_cast<xcb_motion_notify_event_t const&>(event).time;
-        case XCB_ENTER_NOTIFY:
-        case XCB_LEAVE_NOTIFY:
-            return reinterpret_cast<xcb_enter_notify_event_t const&>(event).time;
-        default:
-            return 0;
-    }
+    GeometryRequest request;
+    if (mask & XCB_CONFIG_WINDOW_X)
+        request.x = geometry_coordinate(x);
+    if (mask & XCB_CONFIG_WINDOW_Y)
+        request.y = geometry_coordinate(y);
+    if (mask & XCB_CONFIG_WINDOW_WIDTH)
+        request.width = geometry_extent(width);
+    if (mask & XCB_CONFIG_WINDOW_HEIGHT)
+        request.height = geometry_extent(height);
+    return request;
 }
 
 } // namespace
@@ -62,8 +59,18 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
             );
         return;
     }
-    if (uint32_t time = event_time(type, event))
-        last_input_time_ = time;
+    // Key, button, motion and crossing events share one wire layout up to the timestamp.
+    if (type >= XCB_KEY_PRESS && type <= XCB_LEAVE_NOTIFY)
+    {
+        constexpr auto offset = offsetof(xcb_key_press_event_t, time);
+        static_assert(offset == offsetof(xcb_button_press_event_t, time));
+        static_assert(offset == offsetof(xcb_motion_notify_event_t, time));
+        static_assert(offset == offsetof(xcb_enter_notify_event_t, time));
+        xcb_timestamp_t time;
+        std::memcpy(&time, reinterpret_cast<char const*>(&event) + offset, sizeof time);
+        if (time)
+            last_input_time_ = time;
+    }
     // Only screen, CRTC and output changes are selected.
     auto randr = conn_.randr_event_base();
     if (type == randr + XCB_RANDR_SCREEN_CHANGE_NOTIFY || type == randr + XCB_RANDR_NOTIFY)
@@ -374,16 +381,9 @@ void WindowManager::handle_wm_state_change(xcb_client_message_event_t const& e)
 
 void WindowManager::handle_moveresize_window(xcb_client_message_event_t const& e)
 {
-    uint32_t flags = e.data.data32[0];
-    GeometryRequest request;
-    if (flags & XCB_EWMH_MOVERESIZE_WINDOW_X)
-        request.x = geometry_coordinate(static_cast<int32_t>(e.data.data32[1]));
-    if (flags & XCB_EWMH_MOVERESIZE_WINDOW_Y)
-        request.y = geometry_coordinate(static_cast<int32_t>(e.data.data32[2]));
-    if (flags & XCB_EWMH_MOVERESIZE_WINDOW_WIDTH)
-        request.width = geometry_extent(e.data.data32[3]);
-    if (flags & XCB_EWMH_MOVERESIZE_WINDOW_HEIGHT)
-        request.height = geometry_extent(e.data.data32[4]);
+    auto const* d = e.data.data32;
+    // The message flags are ConfigureWindow's geometry bits, eight bits higher.
+    auto request = geometry_request(d[0] >> 8, static_cast<int32_t>(d[1]), static_cast<int32_t>(d[2]), d[3], d[4]);
     // Like a ConfigureRequest, a processed request gets one acknowledgement.
     if (state_.find(e.window))
         configure_replies_.insert(e.window);
@@ -419,16 +419,7 @@ void WindowManager::handle_configure_request(xcb_configure_request_event_t const
     {
         // Every processed request of a managed client gets one acknowledgement.
         configure_replies_.insert(e.window);
-        GeometryRequest request;
-        if (e.value_mask & XCB_CONFIG_WINDOW_X)
-            request.x = e.x;
-        if (e.value_mask & XCB_CONFIG_WINDOW_Y)
-            request.y = e.y;
-        if (e.value_mask & XCB_CONFIG_WINDOW_WIDTH)
-            request.width = geometry_extent(e.width);
-        if (e.value_mask & XCB_CONFIG_WINDOW_HEIGHT)
-            request.height = geometry_extent(e.height);
-        state_.configure_request(e.window, request);
+        state_.configure_request(e.window, geometry_request(e.value_mask, e.x, e.y, e.width, e.height));
         return;
     }
 

@@ -7,24 +7,11 @@ namespace {
 
 Geometry clamp_geometry(Geometry area, Geometry geometry, int32_t target_x, int32_t target_y)
 {
-
-    int32_t min_x = area.x;
-    int32_t max_x = static_cast<int32_t>(area.x) + static_cast<int32_t>(area.width)
-        - static_cast<int32_t>(geometry.width);
-    if (max_x < min_x)
-        max_x = min_x;
-
-    int32_t min_y = area.y;
-    int32_t max_y = static_cast<int32_t>(area.y) + static_cast<int32_t>(area.height)
-        - static_cast<int32_t>(geometry.height);
-    if (max_y < min_y)
-        max_y = min_y;
-
-    target_x = std::clamp(target_x, min_x, max_x);
-    target_y = std::clamp(target_y, min_y, max_y);
-
-    geometry.x = geometry_coordinate(target_x);
-    geometry.y = geometry_coordinate(target_y);
+    // A rectangle larger than the area keeps the area's origin.
+    auto fit = [](int32_t target, int32_t start, int32_t room)
+    { return std::clamp(target, start, start + std::max(room, 0)); };
+    geometry.x = geometry_coordinate(fit(target_x, area.x, area.width - geometry.width));
+    geometry.y = geometry_coordinate(fit(target_y, area.y, area.height - geometry.height));
     return geometry;
 }
 
