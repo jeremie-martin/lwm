@@ -281,10 +281,10 @@ and acknowledges every outstanding ConfigureRequest, always with the model recta
 
 A client is in view when it is not iconic and is sticky or on its monitor's current
 workspace. The newest fullscreen claim in view owns its monitor and suppresses other normal
-clients except its managed transient descendants. Every visibility question but
-projection concerns one monitor, so `fullscreen_owner()` finds that monitor's owner
-where it is asked; a client is exempt when its parent links reach its monitor's
-owner, a walk bounded against cyclic hints.
+clients except its managed transient descendants. Each monitor view resolves its owner once
+and shares parent walks across the clients it examines. A walk through hidden or
+off-monitor parents still counts. Revisiting an unresolved path ends a cycle.
+The view lives only for that read of State.
 
 `iconic` is an explicit hide owned by a named scratchpad or the generic pool;
 visibility is derived. Completion keeps every client mapped and moves a hidden one's

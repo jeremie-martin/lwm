@@ -344,12 +344,16 @@ TEST_CASE(
     for (xcb_window_t id = 2; id <= count; ++id) state.transient(id, id - 1);
     state.fullscreen(1, true);
     auto revision = state.revision();
-    for (auto const& [id, client] : state.clients()) CHECK(state.visible(client));
+    auto projected = state.project();
+    REQUIRE(projected.size() == count);
+    for (auto const& entry : projected) CHECK(entry.presentation.has_value());
     CHECK(state.revision() == revision);
 
     // A long cycle with no route to the owner grants no exemption.
     state.transient(2, count);
-    for (auto const& [id, client] : state.clients()) CHECK(state.visible(client) == (id == 1));
+    projected = state.project();
+    REQUIRE(projected.size() == count);
+    for (auto const& [client, presentation] : projected) CHECK(presentation.has_value() == (client->id == 1));
 }
 
 TEST_CASE("Fullscreen assignments preserve history while requests renew it", "[state][fullscreen]")

@@ -24,12 +24,11 @@ std::vector<xcb_window_t> State::workspace_tiles(size_t monitor, size_t workspac
     return windows;
 }
 
-std::vector<xcb_window_t> State::tiled_participants(size_t monitor) const
+std::vector<xcb_window_t> State::View::tiles()
 {
-    auto visible = visible_on(monitor);
-    return workspace_tiles(
+    return state.workspace_tiles(
         monitor,
-        monitors_[monitor].current_workspace,
+        state.monitors_[monitor].current_workspace,
         [&](Client const& client) { return !client.fullscreen() && visible(client); }
     );
 }
@@ -38,12 +37,11 @@ std::vector<State::Projected> State::project() const
 {
     std::vector<Projected> result;
     result.reserve(clients_.size());
-    std::vector<decltype(visible_on(0))> visible;
+    std::vector<View> views;
     for (size_t m = 0; m < monitors_.size(); ++m)
     {
         auto const& monitor = monitors_[m];
-        visible.push_back(visible_on(m));
-        auto windows = tiled_participants(m);
+        auto windows = views.emplace_back(view(m)).tiles();
         auto slots = layout().arrange(windows.size(), working_area(monitor), monitor.current());
         for (size_t i = 0; i < windows.size(); ++i)
         {
@@ -53,7 +51,7 @@ std::vector<State::Projected> State::project() const
     }
     for (auto const& client : clients_ | std::views::values)
     {
-        if (!visible[client.monitor](client))
+        if (!views[client.monitor].visible(client))
             result.push_back({ &client, std::nullopt });
         else if (client.fullscreen() || floating_mode(client))
             result.push_back({ &client, presentation(client) });
@@ -101,8 +99,9 @@ Geometry State::normal_geometry(Client const& client) const
     auto const& monitor = monitors_[client.monitor];
     auto workspace = client.sticky ? monitor.current_workspace : client.workspace;
     // A hidden tile takes the slot it would occupy without fullscreen occlusion.
-    auto windows = !client.fullscreen() && visible(client)
-        ? tiled_participants(client.monitor)
+    auto candidates = view(client.monitor);
+    auto windows = !client.fullscreen() && candidates.visible(client)
+        ? candidates.tiles()
         : workspace_tiles(
               client.monitor,
               workspace,

@@ -120,7 +120,7 @@ void State::begin_drag(Interaction const& interaction, int16_t x, int16_t y, uin
         return;
     auto const& monitor = monitors_[hit.monitor];
     SplitDrag drag{ hit.monitor,           monitor.current_workspace,         hit.hit,
-                    working_area(monitor), monitor.current().layout_strategy, tiled_participants(hit.monitor) };
+                    working_area(monitor), monitor.current().layout_strategy, view(hit.monitor).tiles() };
     drag_ = Drag{ drag, x, y, x, y, button };
 }
 
@@ -130,7 +130,7 @@ std::optional<State::SplitHit> State::split_at(int16_t x, int16_t y) const
     if (!index)
         return std::nullopt;
     auto const& monitor = monitors_[*index];
-    auto count = tiled_participants(*index).size();
+    auto count = view(*index).tiles().size();
     auto hit = layout().hit_test(count, working_area(monitor), monitor.current(), x, y);
     return hit ? std::optional{ SplitHit{ *hit, *index } } : std::nullopt;
 }
@@ -185,8 +185,7 @@ bool State::drag_valid() const
         return false;
     auto const& monitor = monitors_[split.monitor];
     return monitor.current_workspace == split.workspace && working_area(monitor) == split.area
-        && monitor.current().layout_strategy == split.strategy
-        && tiled_participants(split.monitor) == split.participants;
+        && monitor.current().layout_strategy == split.strategy && view(split.monitor).tiles() == split.participants;
 }
 
 void State::end_drag(bool commit)
@@ -205,7 +204,7 @@ void State::end_drag(bool commit)
     auto target = monitor_at(monitors_, drag.last_x, drag.last_y).value_or(client->monitor);
     auto const& monitor = monitors_[target];
     auto const& workspace = monitor.current();
-    auto participants = tiled_participants(target);
+    auto participants = view(target).tiles();
     std::erase(participants, client->id);
     auto area = working_area(monitor);
     size_t slot = layout().drop_target_index(participants.size() + 1, area, workspace, drag.last_x, drag.last_y);

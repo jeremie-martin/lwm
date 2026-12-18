@@ -137,10 +137,10 @@ public:
     // The newest fullscreen claim in view on a monitor owns it; NONE when there is none.
     xcb_window_t fullscreen_owner(size_t monitor) const;
     // Another window owns fullscreen here and this client is not its descendant.
-    bool suppressed(Client const& client) const { return suppressed_by(client, fullscreen_owner(client.monitor)); }
-    bool visible(Client const& client) const { return in_view(client) && !suppressed(client); }
+    bool suppressed(Client const& client) const { return view(client.monitor).suppressed(client); }
+    bool visible(Client const& client) const { return view(client.monitor).visible(client); }
     static bool accepts_focus(Client const& client) { return client.accepts_input || client.supports_take_focus; }
-    bool focusable(Client const& client) const { return accepts_focus(client) && visible(client); }
+    bool focusable(Client const& client) const { return view(client.monitor).focusable(client); }
     // Geometry: the model places frames; borders are drawn inside them.
     // A presentation is the X window rectangle and border inside a frame.
     struct Presentation
@@ -381,20 +381,25 @@ private:
     // Views and geometry
     Layout layout() const { return { config_.appearance.padding, config_.layout }; }
     bool shows(size_t monitor, size_t workspace) const;
-    bool suppressed_by(Client const& client, xcb_window_t owner) const;
-    // Visibility on one monitor, resolving its fullscreen owner once.
-    auto visible_on(size_t monitor) const
+    // One monitor for the duration of a read. Parent paths can cross monitors.
+    struct View
     {
-        return [this, monitor, owner = fullscreen_owner(monitor)](Client const& client)
-        { return client.monitor == monitor && in_view(client) && !suppressed_by(client, owner); };
-    }
-    auto focusable_on(size_t monitor) const
-    {
-        return [visible = visible_on(monitor)](Client const& client)
-        { return accepts_focus(client) && visible(client); };
-    }
-    // Eligible tiles of the current workspace, then sticky tiles of others.
-    std::vector<xcb_window_t> tiled_participants(size_t monitor) const;
+        State const& state;
+        size_t monitor;
+        xcb_window_t owner;
+        std::unordered_map<xcb_window_t, bool> exemptions;
+
+        bool suppressed(Client const& client);
+        bool visible(Client const& client)
+        {
+            return client.monitor == monitor && state.in_view(client) && !suppressed(client);
+        }
+        bool focusable(Client const& client) { return accepts_focus(client) && visible(client); }
+        std::vector<xcb_window_t> tiles();
+        // Destination preference, then recency, then reverse membership order.
+        xcb_window_t preferred_tile();
+    };
+    View view(size_t monitor) const { return { *this, monitor, fullscreen_owner(monitor), { } }; }
     template <typename Eligible>
     std::vector<xcb_window_t> workspace_tiles(size_t monitor, size_t workspace, Eligible eligible) const;
     Geometry fullscreen_geometry(Client const& client) const;
@@ -409,9 +414,6 @@ private:
     void show(Client const& client);
     void select_focus(xcb_window_t id, uint32_t time = 0, bool record_user_time = true);
     void focus_fallback(size_t monitor, bool record_user_time = true);
-    // The eligible current tile: destination preference, then completed focus
-    // recency, with reverse membership order for tiles never focused.
-    xcb_window_t tile(size_t monitor) const;
 
     // Scratchpads
     auto* slot(this auto& self, std::string_view name)

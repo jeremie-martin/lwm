@@ -187,19 +187,29 @@ xcb_window_t State::fullscreen_owner(size_t monitor) const
     return owner ? owner->id : XCB_NONE;
 }
 
-// An owner and its managed transient descendants stay visible on its monitor.
-// Intermediate parents may live elsewhere or be hidden; the hop bound ends a
-// cycle of parent hints that never reaches the owner.
-bool State::suppressed_by(Client const& client, xcb_window_t owner) const
+// A new path starts suppressed, so revisiting it ends a disconnected cycle.
+// Reaching the owner or a known descendant exempts the entire path.
+bool State::View::suppressed(Client const& client)
 {
-    auto const* ancestor = &client;
-    for (size_t hops = 0; owner != XCB_NONE && ancestor && hops < clients_.size(); ++hops)
+    if (owner == XCB_NONE)
+        return false;
+    std::vector<bool*> path;
+    for (auto* node = &client; node->id != owner;)
     {
-        if (ancestor->id == owner)
-            return false;
-        ancestor = find(ancestor->transient_for);
+        if (node->transient_for == XCB_NONE)
+            return true;
+        auto [it, fresh] = exemptions.try_emplace(node->id, false);
+        if (it->second)
+            break;
+        if (!fresh)
+            return true;
+        path.push_back(&it->second);
+        node = state.find(node->transient_for);
+        if (!node)
+            return true;
     }
-    return owner != XCB_NONE;
+    for (auto* exempt : path) *exempt = true;
+    return false;
 }
 
 // Focus
@@ -224,15 +234,14 @@ void State::focus_fallback(size_t monitor, bool record_user_time)
     select_focus(fallback(monitor), 0, record_user_time);
 }
 
-xcb_window_t State::tile(size_t monitor) const
+xcb_window_t State::View::preferred_tile()
 {
-    auto eligible = focusable_on(monitor);
-    auto const& current = monitors_[monitor].current();
-    if (current.preferred_tile != XCB_NONE && eligible(require(current.preferred_tile)))
+    auto const& current = state.monitors_[monitor].current();
+    if (current.preferred_tile != XCB_NONE && focusable(state.require(current.preferred_tile)))
         return current.preferred_tile;
     Client const* best = nullptr;
     for (auto id : current.windows | std::views::reverse)
-        if (auto const& client = require(id); eligible(client) && (!best || client.mru_order > best->mru_order))
+        if (auto const& client = state.require(id); focusable(client) && (!best || client.mru_order > best->mru_order))
             best = &client;
     return best ? best->id : XCB_NONE;
 }
@@ -241,18 +250,18 @@ xcb_window_t State::fallback(size_t monitor) const
 {
     if (monitor >= monitors_.size())
         return XCB_NONE;
-    if (auto window = tile(monitor); window != XCB_NONE)
+    auto candidates = view(monitor);
+    if (auto window = candidates.preferred_tile(); window != XCB_NONE)
         return window;
-    auto eligible = focusable_on(monitor);
     // Sticky tiles use reverse workspace order, then reverse membership order.
     for (auto const& workspace : monitors_[monitor].workspaces | std::views::reverse)
         if (&workspace != &monitors_[monitor].current())
             for (auto id : workspace.windows | std::views::reverse)
-                if (eligible(require(id)))
+                if (candidates.focusable(require(id)))
                     return id;
     Client const* best = nullptr;
     for (auto const& client : clients_ | std::views::values)
-        if (!client.tiled() && eligible(client) && (!best || newer(client, *best)))
+        if (!client.tiled() && candidates.focusable(client) && (!best || newer(client, *best)))
             best = &client;
     return best ? best->id : XCB_NONE;
 }
@@ -289,7 +298,7 @@ bool State::cycle_focus(bool forward)
         std::ranges::sort(recent, [](auto const* a, auto const* b) { return newer(*a, *b); });
         focus_cycle_ = std::ranges::to<std::vector>(recent | std::views::transform(&Client::id));
     }
-    auto eligible = focusable_on(focused_monitor_);
+    auto candidates = view(focused_monitor_);
     auto size = static_cast<int64_t>(focus_cycle_.size());
     auto current = std::ranges::find(focus_cycle_, active_window_) - focus_cycle_.begin();
     // Without a current window, the first step lands on either end.
@@ -298,7 +307,7 @@ bool State::cycle_focus(bool forward)
     for (int64_t step = 1; step <= size; ++step)
     {
         auto target = focus_cycle_[wrap(current + (forward ? step : -step), focus_cycle_.size())];
-        if (auto const* client = find(target); client && eligible(*client))
+        if (auto const* client = find(target); client && candidates.focusable(*client))
         {
             auto order = std::move(focus_cycle_);
             select_focus(target);
@@ -524,12 +533,13 @@ void State::swap_tile(int offset)
 {
     auto& workspace = monitors_[focused_monitor_].current();
     // Sticky guests belong to other workspaces.
-    auto tiles = tiled_participants(focused_monitor_);
+    auto candidates = view(focused_monitor_);
+    auto tiles = candidates.tiles();
     std::erase_if(
         tiles,
         [&](auto id) { return require(id).workspace != monitors_[focused_monitor_].current_workspace; }
     );
-    auto it = std::ranges::find(tiles, tile(focused_monitor_));
+    auto it = std::ranges::find(tiles, candidates.preferred_tile());
     if (it == tiles.end() || tiles.size() < 2)
         return;
     auto other = tiles[wrap((it - tiles.begin()) + offset, tiles.size())];
