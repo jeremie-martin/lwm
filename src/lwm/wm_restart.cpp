@@ -32,8 +32,8 @@ std::pair<bool, std::optional<restart::Snapshot>> WindowManager::release_predece
         close(fd);
     unsetenv(kPredecessorConnection);
     auto root = conn_.screen()->root;
-    auto text =
-        restarted ? xproperty::text(conn_.get(), root, ewmh_.atoms.lwm_restart, ewmh_.get()->UTF8_STRING) : std::nullopt;
+    auto text = restarted ? xproperty::text(conn_.get(), root, ewmh_.atoms.lwm_restart, ewmh_.get()->UTF8_STRING)
+                          : std::nullopt;
     xcb_delete_property(conn_.get(), root, ewmh_.atoms.lwm_restart);
     if (!text)
         return { restarted, std::nullopt };

@@ -119,12 +119,8 @@ void State::begin_drag(Interaction const& interaction, int16_t x, int16_t y, uin
     if (drag_)
         return;
     auto const& monitor = monitors_[hit.monitor];
-    SplitDrag drag{ hit.monitor,
-                    monitor.current_workspace,
-                    hit.hit,
-                    working_area(monitor),
-                    monitor.current().layout_strategy,
-                    tiled_participants(hit.monitor) };
+    SplitDrag drag{ hit.monitor,           monitor.current_workspace,         hit.hit,
+                    working_area(monitor), monitor.current().layout_strategy, tiled_participants(hit.monitor) };
     drag_ = Drag{ drag, x, y, x, y, button };
 }
 
@@ -181,8 +177,8 @@ bool State::drag_valid() const
         auto const* client = find(window->window);
         // Tiled clients retain maximize flags that only floating presentation honors.
         return client && client->tiled() == window->tiled && visible(*client) && !client->fullscreen()
-            && (client->tiled() || !(client->maximized_horz || client->maximized_vert)) && client->monitor == window->monitor
-            && client->workspace == window->workspace;
+            && (client->tiled() || !(client->maximized_horz || client->maximized_vert))
+            && client->monitor == window->monitor && client->workspace == window->workspace;
     }
     auto const& split = std::get<SplitDrag>(drag_->operation);
     if (split.monitor >= monitors_.size())

@@ -87,7 +87,8 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
         }
         // A managed window is already mapped, or will be when this operation completes.
         case XCB_MAP_REQUEST:
-            if (auto window = event_as<xcb_map_request_event_t>(event).window; !state_.find(window) && !state_.find_fixture(window))
+            if (auto window = event_as<xcb_map_request_event_t>(event).window;
+                !state_.find(window) && !state_.find_fixture(window))
                 for (auto const& observed : observe({ &window, 1 }))
                 {
                     state_.admit(observed);
@@ -128,8 +129,8 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
                 unmanage(reparent.window, false);
             break;
         case XCB_ENTER_NOTIFY:
-            if (auto const& e = event_as<xcb_enter_notify_event_t>(event);
-                e.event == conn_.screen()->root || (e.mode == XCB_NOTIFY_MODE_NORMAL && e.detail != XCB_NOTIFY_DETAIL_INFERIOR))
+            if (auto const& e = event_as<xcb_enter_notify_event_t>(event); e.event == conn_.screen()->root
+                || (e.mode == XCB_NOTIFY_MODE_NORMAL && e.detail != XCB_NOTIFY_DETAIL_INFERIOR))
                 state_.hover(e.event, e.root_x, e.root_y);
             break;
         case XCB_MOTION_NOTIFY:
@@ -155,7 +156,8 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
                 return state_.configure_request(e.window, geometry_request(e.value_mask, e.x, e.y, e.width, e.height));
             }
             // Unmanaged windows and fixtures are configured as requested.
-            xcb_configure_window_value_list_t values{ e.x, e.y, e.width, e.height, e.border_width, e.sibling, e.stack_mode };
+            xcb_configure_window_value_list_t values{ e.x,       e.y,         e.width, e.height, e.border_width,
+                                                      e.sibling, e.stack_mode };
             xcb_configure_window_aux(conn_.get(), e.window, e.value_mask, &values);
             owed_.restack |= (e.value_mask & XCB_CONFIG_WINDOW_STACK_MODE) != 0;
             break;

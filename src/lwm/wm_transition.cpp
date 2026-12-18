@@ -236,7 +236,8 @@ void WindowManager::publish_properties(Client const& client, Output& output)
     else
         publish(id, e->_NET_WM_FULLSCREEN_MONITORS, XCB_ATOM_CARDINAL, 32, std::nullopt);
     // LWM owns _NET_WM_STATE while it manages a window, as EWMH specifies.
-    publish(id, e->_NET_WM_STATE, XCB_ATOM_ATOM, ewmh_.state_atoms(published_states(client, id == state_.active_window())));
+    auto states = published_states(client, id == state_.active_window());
+    publish(id, e->_NET_WM_STATE, XCB_ATOM_ATOM, ewmh_.state_atoms(states));
 }
 
 // Mirrors urgency into ICCCM WM_HINTS for panels that read it.

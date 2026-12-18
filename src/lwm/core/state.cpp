@@ -283,7 +283,9 @@ bool State::cycle_focus(bool forward)
 {
     if (focus_cycle_.empty())
     {
-        auto recent = std::ranges::to<std::vector>(clients_ | std::views::values | std::views::transform([](auto const& c) { return &c; }));
+        auto recent = std::ranges::to<std::vector>(
+            clients_ | std::views::values | std::views::transform([](auto const& c) { return &c; })
+        );
         std::ranges::sort(recent, [](auto const* a, auto const* b) { return newer(*a, *b); });
         focus_cycle_ = std::ranges::to<std::vector>(recent | std::views::transform(&Client::id));
     }
@@ -523,7 +525,10 @@ void State::swap_tile(int offset)
     auto& workspace = monitors_[focused_monitor_].current();
     // Sticky guests belong to other workspaces.
     auto tiles = tiled_participants(focused_monitor_);
-    std::erase_if(tiles, [&](auto id) { return require(id).workspace != monitors_[focused_monitor_].current_workspace; });
+    std::erase_if(
+        tiles,
+        [&](auto id) { return require(id).workspace != monitors_[focused_monitor_].current_workspace; }
+    );
     auto it = std::ranges::find(tiles, tile(focused_monitor_));
     if (it == tiles.end() || tiles.size() < 2)
         return;

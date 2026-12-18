@@ -103,7 +103,11 @@ Geometry State::normal_geometry(Client const& client) const
     // A hidden tile takes the slot it would occupy without fullscreen occlusion.
     auto windows = !client.fullscreen() && visible(client)
         ? tiled_participants(client.monitor)
-        : workspace_tiles(client.monitor, workspace, [&](Client const& tile) { return !tile.iconic || tile.id == client.id; });
+        : workspace_tiles(
+              client.monitor,
+              workspace,
+              [&](Client const& tile) { return !tile.iconic || tile.id == client.id; }
+          );
     auto position = std::ranges::find(windows, client.id);
     assert(position != windows.end());
     auto slots = layout().arrange(windows.size(), working_area(monitor), monitor.workspaces[workspace]);

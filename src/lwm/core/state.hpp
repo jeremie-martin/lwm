@@ -390,7 +390,8 @@ private:
     }
     auto focusable_on(size_t monitor) const
     {
-        return [visible = visible_on(monitor)](Client const& client) { return accepts_focus(client) && visible(client); };
+        return [visible = visible_on(monitor)](Client const& client)
+        { return accepts_focus(client) && visible(client); };
     }
     // Eligible tiles of the current workspace, then sticky tiles of others.
     std::vector<xcb_window_t> tiled_participants(size_t monitor) const;

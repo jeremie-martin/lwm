@@ -95,7 +95,11 @@ void WindowManager::claim_screen()
         conn_.screen()->root,
         XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE | XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE | XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE
     );
-    auto owner = [&] { return reply(xcb_get_selection_owner_reply(conn_.get(), xcb_get_selection_owner(conn_.get(), ewmh_.atoms.wm_s0), nullptr)); };
+    auto owner = [&]
+    {
+        auto cookie = xcb_get_selection_owner(conn_.get(), ewmh_.atoms.wm_s0);
+        return reply(xcb_get_selection_owner_reply(conn_.get(), cookie, nullptr));
+    };
     auto current = owner();
     if (!current)
         throw std::runtime_error("Failed to query WM selection owner");
