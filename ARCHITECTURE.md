@@ -28,14 +28,13 @@ Paths are relative to `src/`.
 | Layout projection and floating geometry | `lwm/core/geometry.cpp`, `floating.*`, `lwm/layout/` |
 | Pointer interactions | `lwm/core/drag.cpp` |
 | Named scratchpads and the pool | `lwm/core/scratchpad.cpp` |
-| Pure derivations used by the model | `classification.*`, `focus.*`, `stacking.*`, `window_rules.*`, `workarea.*` |
+| Pure derivations used by the model | `classification.*`, `stacking.*`, `window_rules.*`, `workarea.*` |
 | Command grammar and actions | `action.hpp`, `command.*` |
 | X connection, EWMH resources, property reads | `xconnection.hpp`, `connection.*`, `ewmh.*`, `xproperty.hpp` |
 | Logging, snapshot codec, invariants | `log.*`, `restart.*`, `invariants.hpp` |
-| Event loop, setup, topology discovery, reload, processes | `lwm/wm.cpp` |
+| Event loop, setup, startup scan, topology discovery, reload, processes, release | `lwm/wm.cpp` |
 | Window observation (pipelined X reads) | `lwm/wm_observe.cpp` |
-| Admission adapters (scan, per-role X resources), moving hidden clients back before release | `lwm/wm_manage.cpp` |
-| X event translation | `lwm/wm_events.cpp` |
+| X event translation, per-role X resources of admitted windows | `lwm/wm_events.cpp` |
 | Action execution: dispatch, effects, replies | `lwm/wm_actions.cpp` |
 | Completion and publication | `lwm/wm_transition.cpp` |
 | IPC requests over X and state views, exec handoff | `lwm/wm_ipc.cpp`, `wm_restart.cpp` |
@@ -139,8 +138,7 @@ answer and a geometry notification for its window.
 
 1. Return if neither the revision nor any obligation changed.
 2. `State::settle()` ends a drag whose context changed and resolves final focus,
-   recency, user time and urgency. It returns both the focus request and the fullscreen
-   owners used to check eligibility.
+   recency, user time and urgency. It returns whether focus was requested.
    Release the pointer if no drag remains.
 3. Freeze `State`. Project each client in registration order, including a tiled
    drag preview.
@@ -282,8 +280,9 @@ and acknowledges every outstanding ConfigureRequest, always with the model recta
 
 A client is in view when it is not iconic and is sticky or on its monitor's current
 workspace. The newest fullscreen claim in view owns its monitor and suppresses other normal
-clients except its managed transient descendants. `fullscreen_owners()` computes the
-owners once per pass; a client is exempt when its parent links reach its monitor's
+clients except its managed transient descendants. Every visibility question but
+projection concerns one monitor, so `fullscreen_owner()` finds that monitor's owner
+where it is asked; a client is exempt when its parent links reach its monitor's
 owner, a walk bounded against cyclic hints.
 
 `iconic` is an explicit hide owned by a named scratchpad or the generic pool;
@@ -396,8 +395,9 @@ keeps the idle connection until it exits. After a failed exec, main keeps the ol
 `State::snapshot()` stores private intent in `_LWM_RESTART`: placements, modes, hiding,
 preferences, urgency, focus ranks and released focus, workspace graphs, scratchpad
 claims, pending launches, pool order, fullscreen claims, close requests, per-client
-flags (borderless, desktop pin, fullscreen monitors) and fixture roles with
-registration ranks.
+flags (borderless, desktop pin, fullscreen monitors), fixture roles with
+registration ranks, and the server order of output names that fullscreen monitor
+indices refer to; a successor whose server order differs drops those indices.
 Application properties are observed afresh; derived rectangles, dock reservations
 and publication caches are not saved. The live value types are the snapshot schema,
 encoded with reflect-cpp over yyjson as `UTF8_STRING` JSON whose `format` field names

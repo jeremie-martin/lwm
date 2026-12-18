@@ -352,16 +352,8 @@ struct Client : ClientIntent
 /// Stable lowercase name for a client's mode shared by IPC JSON and `_LWM_WINDOW_CLASS`.
 inline char const* client_kind_str(Client const& client) { return client.tiled() ? "tiled" : "floating"; }
 
-inline TiledMode* tiled_mode(Client& client) { return std::get_if<TiledMode>(&client.mode); }
-inline TiledMode const* tiled_mode(Client const& client) { return std::get_if<TiledMode>(&client.mode); }
 inline FloatingMode* floating_mode(Client& client) { return std::get_if<FloatingMode>(&client.mode); }
 inline FloatingMode const* floating_mode(Client const& client) { return std::get_if<FloatingMode>(&client.mode); }
-
-// Tiled clients retain maximize flags as a preference; only floating presentation honors them.
-inline bool presents_maximized(Client const& client)
-{
-    return !client.tiled() && (client.maximized_horz || client.maximized_vert);
-}
 
 /// Docks and desktop windows: registered, listed and stacked, but outside
 /// workspaces, layout, and focus. Role and registration rank survive exec.

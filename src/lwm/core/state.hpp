@@ -378,8 +378,6 @@ private:
     void rebind(bool heads_changed = false);
     void forget_missing_tile_slot(Client& client) const;
 
-    void erase_ratio(size_t monitor, SplitAddress address);
-
     // Views and geometry
     Layout layout() const { return { config_.appearance.padding, config_.layout }; }
     bool shows(size_t monitor, size_t workspace) const;

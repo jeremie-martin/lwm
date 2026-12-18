@@ -62,7 +62,7 @@ State::Press State::press(xcb_window_t window, int16_t x, int16_t y, uint8_t but
         hover(window, x, y);
         return { false };
     }
-    auto const& monitor = monitors_[hit->monitor];
+    auto& monitor = monitors_[hit->monitor];
     auto previous = std::exchange(gap_click_, GapClick{ time, hit->hit.address, monitor.name, monitor.current_workspace });
     auto elapsed = previous ? static_cast<int32_t>(time - previous->time) : 0;
     bool double_click =
@@ -70,7 +70,8 @@ State::Press State::press(xcb_window_t window, int16_t x, int16_t y, uint8_t but
         && previous->workspace == monitor.current_workspace;
     if (!double_click && !(modifiers & XCB_MOD_MASK_CONTROL))
         return { true, *hit };
-    erase_ratio(hit->monitor, hit->hit.address);
+    if (monitor.current().split_ratios.erase(hit->hit.address))
+        mutated();
     gap_click_.reset();
     return { true };
 }
@@ -178,8 +179,10 @@ bool State::drag_valid() const
     if (auto const* window = std::get_if<WindowDrag>(&drag_->operation))
     {
         auto const* client = find(window->window);
+        // Tiled clients retain maximize flags that only floating presentation honors.
         return client && client->tiled() == window->tiled && visible(*client) && !client->fullscreen()
-            && !presents_maximized(*client) && client->monitor == window->monitor && client->workspace == window->workspace;
+            && (client->tiled() || !(client->maximized_horz || client->maximized_vert)) && client->monitor == window->monitor
+            && client->workspace == window->workspace;
     }
     auto const& split = std::get<SplitDrag>(drag_->operation);
     if (split.monitor >= monitors_.size())

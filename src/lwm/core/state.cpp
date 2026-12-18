@@ -476,7 +476,7 @@ void State::set_mode(xcb_window_t id, bool floating)
         return;
     mutated();
     LWM_LOG_DEBUG("Client kind changed: window={:#x} floating={}", id, floating);
-    if (auto* tiled = tiled_mode(client))
+    if (auto* tiled = std::get_if<TiledMode>(&client.mode))
     {
         auto rectangle = floating::recover_to_area(
             working_area(monitors_[client.monitor]),
@@ -682,12 +682,6 @@ void State::adjust_ratio(double delta)
     double current = monitors_[focused_monitor_].current().ratio({ 0 }, config_.layout.default_ratio);
     if (double adjusted = config_.layout.clamp_ratio(current + delta); adjusted != current)
         ratio(focused_monitor_, SplitAddress{ 0 }, adjusted);
-}
-
-void State::erase_ratio(size_t monitor, SplitAddress address)
-{
-    if (monitors_.at(monitor).current().split_ratios.erase(address))
-        mutated();
 }
 
 void State::reset_ratios(size_t monitor)
