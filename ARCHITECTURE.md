@@ -46,7 +46,8 @@ everything the model needs:
 
 - Admission passes a `WindowObservation`: type, transient parent, class, title,
   desktop hint, `_NET_WM_STATE`, `WM_HINTS`, size hints, dock reservation
-  and, for viewable parents LWM does not manage, their server rectangle.
+  and the server rectangle of a viewable transient parent. State uses that
+  rectangle only if the parent is unmanaged after adoption.
 - Protocol requests arrive decoded: `_NET_WM_STATE` as a `StateChange` and a set of
   `WindowState` values, ConfigureRequest and `_NET_MOVERESIZE_WINDOW` as a
   `GeometryRequest`, activation as its source and timestamp with the active client's

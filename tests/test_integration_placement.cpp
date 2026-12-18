@@ -703,3 +703,29 @@ TEST_CASE("Integration: only a viewable unmanaged parent anchors a transient", "
     CHECK(std::abs(owner_x - 800) <= 4);
     CHECK(std::abs(owner_y - 450) <= 4);
 }
+
+TEST_CASE(
+    "Integration: a parent that leaves management during restart still anchors a new dialog",
+    "[integration][placement][transient][restart]"
+)
+{
+    auto env = TestEnvironment::create("[appearance]\nborder_width = 0\n");
+    auto& conn = env.conn;
+    auto parent = create_window(conn, 0, 0, 200, 100);
+    REQUIRE(map_until_active(conn, parent));
+    PausedRestart restart(conn, env.wm);
+    uint32_t override_redirect = 1;
+    xcb_change_window_attributes(conn.get(), parent, XCB_CW_OVERRIDE_REDIRECT, &override_redirect);
+    uint32_t frame[] = { 100, 100, 200, 100 };
+    xcb_configure_window(
+        conn.get(),
+        parent,
+        XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT,
+        frame
+    );
+    auto dialog = create_window(conn, 0, 0, 100, 60);
+    set_transient_for(conn, dialog, parent);
+    map_window(conn, dialog);
+    restart.resume();
+    CHECK(require_window_geometry(conn, dialog) == lwm::Geometry{ 150, 120, 100, 60 });
+}

@@ -93,7 +93,7 @@ void State::admit(WindowObservation const& window)
     }
     auto const* scratchpad = install(window, register_window(window.id), true);
     if (auto placement = prepare_placement(window.id, window.size_hints))
-        finish_placement(window.id, *placement, window.unmanaged_parent);
+        finish_placement(window.id, *placement, window.parent_geometry);
     if (auto const& admitted = require(window.id); admitted.monitor == focused_monitor_ && focusable(admitted))
         select_focus(window.id);
     if (scratchpad)
@@ -201,7 +201,7 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
         if (auto const* client = find(window.id); client && client->fullscreen_claim >= first_new_claim)
             edit(window.id).fullscreen_claim = next_claim_++;
     for (auto const& [window, placement] : placements)
-        finish_placement(window->id, placement, window->unmanaged_parent);
+        finish_placement(window->id, placement, window->parent_geometry);
 
     if (pointer)
         focus_monitor(monitor_at(monitors_, pointer->first, pointer->second).value_or(0));
@@ -228,10 +228,10 @@ std::optional<State::PlacementGeometry> State::prepare_placement(xcb_window_t id
     return placement;
 }
 
-void State::size_hints(xcb_window_t id, SizeHints hints, std::optional<Geometry> unmanaged_parent)
+void State::size_hints(xcb_window_t id, SizeHints hints, std::optional<Geometry> parent_geometry)
 {
     if (auto placement = size_hint_geometry(id, hints, false))
-        request_geometry(id, resolve_geometry(id, *placement, unmanaged_parent));
+        request_geometry(id, resolve_geometry(id, *placement, parent_geometry));
 }
 
 // Initial hints choose a monitor and an origin or anchor; the size is the window's
@@ -267,7 +267,7 @@ std::optional<State::PlacementGeometry> State::size_hint_geometry(xcb_window_t i
 }
 
 Geometry State::resolve_geometry(
-    xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> unmanaged_parent
+    xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> parent_geometry
 ) const
 {
     auto const& [rectangle, anchor] = placement;
@@ -276,13 +276,13 @@ Geometry State::resolve_geometry(
     auto const* parent = find(*anchor);
     return floating::place_floating(
         working_area(monitors_[require(id).monitor]), rectangle.width, rectangle.height,
-        parent ? std::optional{ frame(*parent) } : *anchor != XCB_NONE ? unmanaged_parent : std::nullopt
+        parent ? std::optional{ frame(*parent) } : *anchor != XCB_NONE ? parent_geometry : std::nullopt
     );
 }
 
-void State::finish_placement(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> unmanaged_parent)
+void State::finish_placement(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> parent_geometry)
 {
-    auto rectangle = resolve_geometry(id, placement, unmanaged_parent);
+    auto rectangle = resolve_geometry(id, placement, parent_geometry);
     if (floating_mode(require(id)))
         geometry(id, rectangle);
     else // A scratchpad rule can tile its initially floating candidate.

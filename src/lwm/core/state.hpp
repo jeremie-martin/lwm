@@ -256,7 +256,7 @@ public:
     void window_class(xcb_window_t id, std::string instance, std::string name);
     void window_type(xcb_window_t id, WindowType type);
     void transient(xcb_window_t id, xcb_window_t parent);
-    void size_hints(xcb_window_t id, SizeHints hints, std::optional<Geometry> unmanaged_parent = std::nullopt);
+    void size_hints(xcb_window_t id, SizeHints hints, std::optional<Geometry> parent_geometry = std::nullopt);
     void focus_hints(xcb_window_t id, bool input, bool take_focus);
 
     // Workspaces
@@ -366,8 +366,8 @@ private:
     };
     std::optional<PlacementGeometry> prepare_placement(xcb_window_t id, SizeHints const& hints);
     std::optional<PlacementGeometry> size_hint_geometry(xcb_window_t id, SizeHints const& hints, bool initial);
-    Geometry resolve_geometry(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> unmanaged_parent) const;
-    void finish_placement(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> unmanaged_parent);
+    Geometry resolve_geometry(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> parent_geometry) const;
+    void finish_placement(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> parent_geometry);
     void apply_rule(xcb_window_t id, PlacementGeometry* placement = nullptr);
     void apply_default_mode(xcb_window_t id);
     bool match_rule(xcb_window_t id);

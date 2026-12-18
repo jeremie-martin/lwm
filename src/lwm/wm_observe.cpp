@@ -132,10 +132,9 @@ struct ParentCookies
     xcb_get_geometry_cookie_t geometry;
 };
 
-std::optional<ParentCookies>
-request_parent(xcb_connection_t* c, xcb_window_t root, State const& state, xcb_window_t parent)
+std::optional<ParentCookies> request_parent(xcb_connection_t* c, xcb_window_t root, xcb_window_t parent)
 {
-    if (!parent || parent == root || state.find(parent))
+    if (!parent || parent == root)
         return std::nullopt;
     return ParentCookies{ xcb_get_window_attributes(c, parent), xcb_get_geometry(c, parent) };
 }
@@ -216,7 +215,7 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
         if (role == WindowRole::Dock)
             docks.emplace_back(&w, request_strut(c, e, w.id));
         if (role == WindowRole::Client)
-            clients.emplace_back(w, request_parent(c, conn_.screen()->root, state_, w.transient_for), c, e);
+            clients.emplace_back(w, request_parent(c, conn_.screen()->root, w.transient_for), c, e);
     }
     for (auto const& [dock, cookies] : docks) dock->strut = strut(c, cookies);
     for (auto const& cookie : clients)
@@ -237,7 +236,7 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
         auto monitors_reply = xproperty::receive(c, cookie.fullscreen_monitors);
         if (auto monitors = xproperty::words(monitors_reply, XCB_ATOM_CARDINAL); monitors.size() == 4)
             w.fullscreen_monitors = FullscreenMonitors{ monitors[0], monitors[1], monitors[2], monitors[3] };
-        w.unmanaged_parent = parent_anchor(c, cookie.parent);
+        w.parent_geometry = parent_anchor(c, cookie.parent);
     }
     return observed;
 }
@@ -281,7 +280,7 @@ void WindowManager::handle_property_notify(xcb_property_notify_event_t const& ev
     else if (atom == XCB_ATOM_WM_NORMAL_HINTS)
     {
         auto hints = xcb_icccm_get_wm_normal_hints(c, window);
-        auto parent = request_parent(c, conn_.screen()->root, state_, client->transient_for);
+        auto parent = request_parent(c, conn_.screen()->root, client->transient_for);
         state_.size_hints(window, size_hints(c, hints), parent_anchor(c, parent));
     }
     else if (atom == XCB_ATOM_WM_HINTS)
