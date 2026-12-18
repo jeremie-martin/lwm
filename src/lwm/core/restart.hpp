@@ -24,8 +24,6 @@ struct Snapshot
     std::vector<NamedScratchpad> named_scratchpads;
     std::vector<xcb_window_t> pool;
 
-    ClientIntent const* find(xcb_window_t window) const;
-    FixtureIntent const* find_fixture(xcb_window_t window) const;
     bool operator==(Snapshot const&) const = default;
 };
 

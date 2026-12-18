@@ -102,8 +102,9 @@ TEST_CASE("Restored tile slots are admitted only while the original workspace ex
     source.floating(2, true);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
-    REQUIRE(snapshot->find(2));
-    auto const& saved = *snapshot->find(2);
+    State::Admission admission(&*snapshot);
+    REQUIRE(admission.clients.contains(2));
+    auto const& saved = *admission.clients.at(2);
     REQUIRE(std::get<FloatingMode>(saved.mode).tile_slot == TileSlot{ 1, "M0", 0 });
     auto target = test::state();
     SECTION("Original workspace exists") { }
@@ -114,8 +115,7 @@ TEST_CASE("Restored tile slots are admitted only while the original workspace ex
             if (record.id == 2)
                 std::get<FloatingMode>(record.mode).tile_slot->workspace = 99;
     }
-    // Client records are in recency order, so find the floating client by ID.
-    auto record = *snapshot->find(2);
+    auto record = *admission.clients.at(2);
     add(target, 1);
     add(target, 3);
     Client client;
@@ -159,7 +159,7 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
           test::observe(source.require(1)), test::observe(source.require(4)) },
         &*snapshot
     );
-    auto const& saved = *snapshot->find(4);
+    auto const& saved = *State::Admission(&*snapshot).clients.at(4);
 
     auto const& workspace = target.monitors()[0].workspaces[0];
     CHECK(workspace.windows == source.monitors()[0].workspaces[0].windows);
@@ -204,7 +204,8 @@ TEST_CASE("Restart restores claim history independently of focus and adoption or
     test::focus(source, 2); // Focus recency is deliberately not fullscreen claim order.
     source.switch_workspace(0, 1).value();
     auto snapshot = source.snapshot();
-    auto claim = [&](xcb_window_t id) { return snapshot.find(id)->fullscreen_claim; };
+    State::Admission admission(&snapshot);
+    auto claim = [&](xcb_window_t id) { return admission.clients.at(id)->fullscreen_claim; };
     CHECK((claim(2) < claim(3) && claim(3) < claim(1)));
 
     auto target = test::state();
@@ -481,8 +482,9 @@ TEST_CASE("Admission preserves shared registration ranks independently of scan o
     source.swap_tiles(0, 0, 1);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
-    REQUIRE(snapshot->find(3)->order == 2);
-    REQUIRE(snapshot->find_fixture(2)->role == WindowRole::Dock);
+    State::Admission admission(&*snapshot);
+    REQUIRE(admission.clients.at(3)->order == 2);
+    REQUIRE(admission.fixtures.at(2)->role == WindowRole::Dock);
 
     auto target = test::state();
     // Fixture observations precede client restoration; newcomer 5 arrives first.
@@ -867,7 +869,7 @@ TEST_CASE("Only saved LWM intent restores hiding during adoption", "[restart][st
     source.settle();
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
-    REQUIRE(snapshot->find(2)->iconic);
+    REQUIRE(State::Admission(&*snapshot).clients.at(2)->iconic);
     auto visible = test::observe(source.require(1));
     auto hidden = test::observe(source.require(2));
     // Applications cannot create or withdraw LWM's hidden intent through atoms.

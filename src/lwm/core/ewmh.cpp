@@ -39,6 +39,11 @@ Ewmh::Ewmh(Connection& conn)
     if (!initialized || !focused)
         throw std::runtime_error("Failed to initialize EWMH atoms");
     auto& e = ewmh_;
+    actions_ = { e._NET_WM_ACTION_CLOSE,         e._NET_WM_ACTION_CHANGE_DESKTOP,
+                 e._NET_WM_ACTION_STICK,         e._NET_WM_ACTION_FULLSCREEN,
+                 e._NET_WM_ACTION_ABOVE,         e._NET_WM_ACTION_BELOW,
+                 e._NET_WM_ACTION_MAXIMIZE_VERT, e._NET_WM_ACTION_MAXIMIZE_HORZ,
+                 e._NET_WM_ACTION_MOVE,          e._NET_WM_ACTION_RESIZE };
     state_atoms_ = { e._NET_WM_STATE_FULLSCREEN,     e._NET_WM_STATE_ABOVE,          e._NET_WM_STATE_BELOW,
                      e._NET_WM_STATE_STICKY,         e._NET_WM_STATE_MODAL,          e._NET_WM_STATE_SKIP_TASKBAR,
                      e._NET_WM_STATE_SKIP_PAGER,     e._NET_WM_STATE_MAXIMIZED_HORZ, e._NET_WM_STATE_MAXIMIZED_VERT,
@@ -75,16 +80,6 @@ void Ewmh::advertise(xcb_window_t check, xcb_atom_t window_class)
         ewmh_._NET_FRAME_EXTENTS,
         ewmh_._NET_REQUEST_FRAME_EXTENTS,
         ewmh_._NET_WM_ALLOWED_ACTIONS,
-        ewmh_._NET_WM_ACTION_CLOSE,
-        ewmh_._NET_WM_ACTION_FULLSCREEN,
-        ewmh_._NET_WM_ACTION_CHANGE_DESKTOP,
-        ewmh_._NET_WM_ACTION_ABOVE,
-        ewmh_._NET_WM_ACTION_BELOW,
-        ewmh_._NET_WM_ACTION_STICK,
-        ewmh_._NET_WM_ACTION_MAXIMIZE_VERT,
-        ewmh_._NET_WM_ACTION_MAXIMIZE_HORZ,
-        ewmh_._NET_WM_ACTION_MOVE,
-        ewmh_._NET_WM_ACTION_RESIZE,
         ewmh_._NET_MOVERESIZE_WINDOW,
         ewmh_._NET_WM_MOVERESIZE,
         ewmh_._NET_RESTACK_WINDOW,
@@ -93,7 +88,8 @@ void Ewmh::advertise(xcb_window_t check, xcb_atom_t window_class)
     };
 
     for (auto const& type : window_types) supported.push_back(ewmh_.*type.atom);
-    supported.insert(supported.end(), state_atoms_.begin(), state_atoms_.end());
+    supported.append_range(actions_);
+    supported.append_range(state_atoms_);
     supported.push_back(window_class);
     xcb_ewmh_set_supported(&ewmh_, 0, supported.size(), supported.data());
 }
@@ -106,9 +102,9 @@ WindowStates Ewmh::states(std::span<xcb_atom_t const> atoms) const
     return states;
 }
 
-std::vector<xcb_atom_t> Ewmh::atoms(WindowStates enabled) const
+Ewmh::StateAtoms Ewmh::atoms(WindowStates enabled) const
 {
-    std::vector<xcb_atom_t> atoms;
+    StateAtoms atoms;
     for (size_t i = 0; i < state_atoms_.size(); ++i)
         if (enabled.has(static_cast<WindowState>(i)))
             atoms.push_back(state_atoms_[i]);

@@ -21,25 +21,38 @@ Geometry observed_frame(WindowObservation const& window, uint32_t border)
 }
 }
 
-WindowRole State::role(xcb_window_t id, WindowType type, bool transient, restart::Snapshot const* handoff)
+// One temporary index serves both staged X reads and graph restoration.
+State::Admission::Admission(restart::Snapshot const* saved)
+    : snapshot(saved)
 {
-    if (auto const* fixture = handoff ? handoff->find_fixture(id) : nullptr)
-        return fixture->role;
-    if (handoff && handoff->find(id))
+    if (!saved)
+        return;
+    for (auto const& client : saved->clients) clients.emplace(client.id, &client);
+    for (auto const& fixture : saved->fixtures) fixtures.emplace(fixture.id, &fixture);
+}
+
+WindowRole State::Admission::role(WindowObservation const& window) const
+{
+    if (auto fixture = fixtures.find(window.id); fixture != fixtures.end())
+        return fixture->second->role;
+    if (clients.contains(window.id))
         return WindowRole::Client;
-    return classify_window_type(type, transient).role;
+    return classify_window_type(window.type, window.transient_for != XCB_NONE).role;
 }
 
 // Registration order is reserved in observation order, before placement or
-// restoration can reorder clients. Fixtures are installed immediately.
-std::optional<Client> State::classify(WindowObservation const& window, restart::Snapshot const* handoff)
+// restoration can reorder clients. Only newcomers need placement later.
+std::optional<Client> State::classify(WindowObservation const& window, Admission const& admission)
 {
     // Only docks are observed with a reservation.
-    switch (auto role = this->role(window.id, window.type, window.transient_for != XCB_NONE, handoff))
+    switch (auto role = admission.role(window))
     {
         case WindowRole::Dock:
         case WindowRole::Desktop:
-            insert_fixture(window.id, role, window.strut);
+            if (auto saved = admission.fixtures.find(window.id); saved != admission.fixtures.end())
+                fixtures_.emplace(window.id, Fixture{ *saved->second, window.strut });
+            else
+                insert_fixture(window.id, role, window.strut);
             return std::nullopt;
         case WindowRole::Popup:
             return std::nullopt;
@@ -48,15 +61,39 @@ std::optional<Client> State::classify(WindowObservation const& window, restart::
     }
     Client client;
     client.id = window.id;
-    client.order = register_window(window.id);
     client.transient_for = window.transient_for;
     client.wm_class_name = window.wm_class_name;
     client.wm_class = window.wm_class;
     client.name = window.name;
     client.ewmh_type = window.type;
-    auto natural = default_floating(client);
     auto const* rule = match_window_rules(config_.rules, client);
-    client.rule = rule ? std::optional{ *rule } : std::nullopt;
+    if (rule)
+        client.rule = *rule;
+    auto const& states = window.states;
+    client.sticky = states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP;
+    client.modal = states.has(WindowState::Modal);
+    client.accepts_input = window.accepts_input;
+    client.supports_take_focus = window.supports_take_focus;
+    bool fullscreen = states.has(WindowState::Fullscreen);
+    client.maximized_horz = !fullscreen && states.has(WindowState::MaximizedHorz);
+    client.maximized_vert = !fullscreen && states.has(WindowState::MaximizedVert);
+
+    // Restore private intent only. The application decides fullscreen, but a
+    // surviving claim keeps its rank. Membership comes from the saved graph.
+    if (auto saved = admission.clients.find(window.id); saved != admission.clients.end())
+    {
+        static_cast<ClientIntent&>(client) = *saved->second;
+        if (!fullscreen)
+            client.fullscreen_claim = 0;
+        else if (!client.fullscreen())
+            client.fullscreen_claim = next_claim_++;
+        next_recency_ = std::max(next_recency_, client.mru_order + 1);
+        clients_.emplace(window.id, std::move(client));
+        return std::nullopt;
+    }
+    client.order = register_window(window.id);
+    client.fullscreen_claim = fullscreen ? next_claim_++ : 0;
+    auto natural = default_floating(client);
     // Mode and border shape the first frame; later rule actions refine its placement.
     client.borderless = rule && rule->borderless.value_or(false);
     if (rule && rule->floating ? *rule->floating : natural.value_or(false))
@@ -69,9 +106,7 @@ std::optional<Client> State::classify(WindowObservation const& window, restart::
         client_kind_str(client),
         rule != nullptr
     );
-    auto const& states = window.states;
-    // A sticky client is on every desktop, so a desktop index cannot also pin it.
-    client.sticky = states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP;
+    // A sticky client is on every desktop, so an index cannot also pin it.
     client.monitor = focused_monitor_;
     client.workspace = monitors_[client.monitor].current_workspace;
     if (window.desktop && !client.sticky)
@@ -90,15 +125,7 @@ std::optional<Client> State::classify(WindowObservation const& window, restart::
         client.preferences.skip_taskbar = true;
     if (states.has(WindowState::SkipPager))
         client.preferences.skip_pager = true;
-    client.modal = states.has(WindowState::Modal);
-    // Fullscreen supersedes remembered maximize; observation is its only source.
-    bool fullscreen = states.has(WindowState::Fullscreen);
-    client.fullscreen_claim = fullscreen ? next_claim_++ : 0;
-    client.maximized_horz = !fullscreen && states.has(WindowState::MaximizedHorz);
-    client.maximized_vert = !fullscreen && states.has(WindowState::MaximizedVert);
     client.urgency.app = states.has(WindowState::DemandsAttention) || window.urgent;
-    client.accepts_input = window.accepts_input;
-    client.supports_take_focus = window.supports_take_focus;
     client.fullscreen_monitors = window.fullscreen_monitors;
     return client;
 }
@@ -122,7 +149,7 @@ void State::admit(WindowObservation const& window)
     if (auto placement = prepare_placement(window.id, window.size_hints))
         finish_placement(window.id, *placement, window.unmanaged_parent);
     if (auto const& admitted = require(window.id); admitted.monitor == focused_monitor_ && focusable(admitted))
-        focus(window.id);
+        select_focus(window.id);
     if (scratchpad)
         claim_scratchpad(window.id, *scratchpad);
 }
@@ -133,13 +160,14 @@ void State::admit(WindowObservation const& window)
 // visits a newcomer at most once, even with malformed transient cycles.
 void State::adopt(
     std::vector<WindowObservation> const& windows,
-    restart::Snapshot const* handoff,
+    Admission const& admission,
     std::optional<std::pair<int16_t, int16_t>> pointer
 )
 {
     assert(clients_.empty() && fixtures_.empty());
     // New observations follow the entire saved rank range, including vanished
     // windows. Surviving identities recover their ranks during graph restoration.
+    auto const* handoff = admission.snapshot;
     if (handoff)
     {
         for (auto const& client : handoff->clients)
@@ -150,28 +178,25 @@ void State::adopt(
         for (auto const& fixture : handoff->fixtures) next_order_ = std::max(next_order_, fixture.order + 1);
     }
     auto first_new_claim = next_claim_;
-    std::vector<Client> candidates;
+    std::vector<Client> newcomers;
     std::unordered_map<xcb_window_t, WindowObservation const*> pending;
     for (auto const& window : windows)
-        if (auto candidate = classify(window, handoff))
+        if (auto client = classify(window, admission))
         {
-            candidates.push_back(std::move(*candidate));
-            if (!handoff || !handoff->find(window.id))
-                pending.emplace(window.id, &window);
+            newcomers.push_back(std::move(*client));
+            pending.emplace(window.id, &window);
         }
-    // Saved clients keep their restored placement; only newcomers are placed.
     if (handoff)
-        restore_graph(*handoff, candidates);
-    for (auto& candidate : candidates)
-        if (pending.contains(candidate.id))
+        restore_graph(*handoff);
+    for (auto& client : newcomers)
+    {
+        if (!client.desktop_pinned)
         {
-            if (!candidate.desktop_pinned)
-            {
-                candidate.monitor = focused_monitor_;
-                candidate.workspace = monitors_[focused_monitor_].current_workspace;
-            }
-            insert_registered(std::move(candidate));
+            client.monitor = focused_monitor_;
+            client.workspace = monitors_[focused_monitor_].current_workspace;
         }
+        insert_registered(std::move(client));
+    }
 
     // Resolve every newcomer's placement and rule effects before deriving any
     // parent rectangle. Parents precede children in both passes; the complete
@@ -199,7 +224,7 @@ void State::adopt(
     // Startup always commits one explicit focus, even when it is the root.
     auto const* active = handoff ? find(handoff->active) : nullptr;
     if (active && focusable(*active))
-        focus(active->id, 0, false);
+        select_focus(active->id, 0, false);
     else if (handoff && handoff->focus_released)
         focus(XCB_NONE);
     else
@@ -207,9 +232,9 @@ void State::adopt(
     // Pending launches claim only windows that mapped while the WM was absent; saved
     // clients keep the roles they had, as without a restart.
     if (handoff)
-        for (auto const* client : clients_by_order())
-            if (!handoff->find(client->id))
-                claim_pending_scratchpad(client->id);
+        for (auto const& window : windows)
+            if (find(window.id) && !admission.clients.contains(window.id))
+                claim_pending_scratchpad(window.id);
 }
 
 // Live admission and batch adoption share preparation and geometry resolution.
@@ -218,20 +243,7 @@ std::optional<State::PlacementGeometry> State::prepare_placement(xcb_window_t id
     if (auto const* parent = find(require(id).transient_for))
         relocate(id, parent->monitor, parent->workspace).value();
     auto placement = size_hint_geometry(id, hints, true);
-    if (auto const& rule = require(id).rule)
-    {
-        auto monitor = require(id).monitor;
-        apply_rule_state(id, *rule);
-        if (placement && floating_mode(require(id)))
-        {
-            // Rule relocation centers on the destination workarea, overriding
-            // the hinted origin or parent anchor only when the monitor changes.
-            if (monitor != require(id).monitor)
-                *placement = std::visit([](auto const& frame) -> PlacementGeometry
-                { return CenteredSize{ frame.width, frame.height }; }, *placement);
-            *placement = rule_geometry(id, *rule, std::move(*placement));
-        }
-    }
+    apply_rule(id, placement ? &*placement : nullptr);
     return placement;
 }
 
@@ -254,7 +266,8 @@ std::optional<State::PlacementGeometry> State::size_hint_geometry(xcb_window_t i
     bool anchored = client.transient_for != XCB_NONE;
     auto rectangle = initial ? floating->geometry : resize_frame(client, floating->geometry, hints.width, hints.height);
     auto position = hints.user_position ? hints.user_position : anchored ? std::nullopt : hints.program_position;
-    bool center = initial;
+    if (!initial && !position)
+        return PlacementGeometry{ rectangle };
     if (position)
     {
         Geometry hinted{ position->first, position->second, rectangle.width, rectangle.height };
@@ -262,30 +275,27 @@ std::optional<State::PlacementGeometry> State::size_hint_geometry(xcb_window_t i
         auto target = anchored || client.desktop_pinned
             ? (contains_center(monitors_[client.monitor].geometry, hinted) ? std::optional{ client.monitor } : std::nullopt)
             : monitor_at(monitors_, hinted);
-        center = !target;
         if (target)
         {
-            rectangle = hinted;
             if (initial && *target != client.monitor)
                 relocate(id, *target, monitors_[*target].current_workspace).value();
+            return PlacementGeometry{ hinted };
         }
     }
-    if (center)
-        return CenteredSize{ rectangle.width, rectangle.height, client.transient_for };
-    return rectangle;
+    return PlacementGeometry{ rectangle, client.transient_for };
 }
 
 Geometry State::resolve_geometry(
     xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> unmanaged_parent
 ) const
 {
-    if (auto const* rectangle = std::get_if<Geometry>(&placement))
-        return *rectangle;
-    auto const& size = std::get<CenteredSize>(placement);
-    auto const* parent = find(size.parent);
+    auto const& [rectangle, anchor] = placement;
+    if (!anchor)
+        return rectangle;
+    auto const* parent = find(*anchor);
     return floating::place_floating(
-        working_area(monitors_[require(id).monitor]), size.width, size.height,
-        parent ? std::optional{ frame(*parent) } : size.parent != XCB_NONE ? unmanaged_parent : std::nullopt
+        working_area(monitors_[require(id).monitor]), rectangle.width, rectangle.height,
+        parent ? std::optional{ frame(*parent) } : *anchor != XCB_NONE ? unmanaged_parent : std::nullopt
     );
 }
 
@@ -308,23 +318,30 @@ void State::apply_default_mode(xcb_window_t id)
             set_mode(id, *floating);
 }
 
-void State::apply_rule_state(xcb_window_t window, RuleActions const& rule)
+// Admission defers the final frame until parents are placed. Metadata and
+// reload apply the same rule directly to the existing floating rectangle.
+void State::apply_rule(xcb_window_t window, PlacementGeometry* placement)
 {
+    auto const& client = require(window);
+    if (!client.rule)
+        return;
+    auto const& rule = *client.rule;
     LWM_LOG_DEBUG("Applying matched rule: window={:#x}", window);
     if (rule.floating)
         floating(window, *rule.floating);
 
-    auto const& client = require(window);
     auto monitor = resolve_rule_monitor(rule, monitors());
     if (monitor || rule.workspace)
     {
         size_t target = monitor.value_or(client.monitor);
         size_t workspace = std::min(rule.workspace.value_or(client.workspace), monitors()[target].workspaces.size() - 1);
+        if (placement && floating_mode(client) && target != client.monitor)
+            placement->anchor = XCB_NONE;
         relocate(window, target, workspace, RelocationGeometry::Center).value();
     }
 
     if (rule.borderless)
-        assign(window, &Client::borderless, *rule.borderless);
+        assign(clients_.at(window).borderless, *rule.borderless);
     if (rule.skip_taskbar)
         skip_taskbar(window, *rule.skip_taskbar);
     if (rule.skip_pager)
@@ -335,31 +352,24 @@ void State::apply_rule_state(xcb_window_t window, RuleActions const& rule)
         layer(window, *rule.layer);
     if (rule.fullscreen)
         fullscreen(window, *rule.fullscreen);
-}
 
-State::PlacementGeometry State::rule_geometry(xcb_window_t id, RuleActions const& rule, PlacementGeometry placement) const
-{
-    if (!rule.geometry)
-        return placement;
-    auto const& client = require(id);
-    auto size = std::visit([](auto const& frame) { return Geometry{ 0, 0, frame.width, frame.height }; }, placement);
-    size = resize_frame(client, size, rule.geometry->width, rule.geometry->height);
-    auto const& position = rule.geometry->position;
-    if (!position)
-        return CenteredSize{ size.width, size.height };
-    auto area = working_area(monitors_[client.monitor]);
-    return Geometry{ geometry_coordinate(area.x + position->first), geometry_coordinate(area.y + position->second), size.width, size.height };
-}
-
-// The matched rule's state, then its geometry for a client floating by then.
-void State::apply_rule(xcb_window_t id)
-{
-    auto const& rule = require(id).rule;
-    if (!rule)
+    auto const* mode = floating_mode(client);
+    if (!mode || !rule.geometry)
         return;
-    apply_rule_state(id, *rule);
-    if (auto const* floating = floating_mode(require(id)))
-        geometry(id, resolve_geometry(id, rule_geometry(id, *rule, floating->geometry), std::nullopt));
+    auto const& [position, width, height] = *rule.geometry;
+    auto frame = resize_frame(client, placement ? placement->frame : mode->geometry, width, height);
+    auto area = working_area(monitors_[client.monitor]);
+    if (position)
+    {
+        frame.x = geometry_coordinate(area.x + position->first);
+        frame.y = geometry_coordinate(area.y + position->second);
+    }
+    else
+        frame = floating::place_floating(area, frame.width, frame.height, std::nullopt);
+    if (placement)
+        *placement = { frame };
+    else
+        geometry(window, frame);
 }
 
 // Metadata reconciles changed rule actions; losing a match leaves prior actions.
@@ -373,7 +383,7 @@ void State::reconcile_metadata(xcb_window_t id)
 bool State::match_rule(xcb_window_t id)
 {
     auto const* rule = match_window_rules(config_.rules, require(id));
-    return assign(id, &Client::rule, rule ? std::optional{ *rule } : std::nullopt);
+    return assign(clients_.at(id).rule, rule ? std::optional{ *rule } : std::nullopt);
 }
 
 // Reload deliberately reapplies unchanged actions and does not claim pending launches.
@@ -388,21 +398,21 @@ void State::reapply_rules()
 
 void State::title(xcb_window_t id, std::string value)
 {
-    if (assign(id, &Client::name, std::move(value)))
+    if (assign(clients_.at(id).name, std::move(value)))
         reconcile_metadata(id);
 }
 
 void State::window_class(xcb_window_t id, std::string instance, std::string name)
 {
-    bool changed = assign(id, &Client::wm_class_name, std::move(instance));
-    changed |= assign(id, &Client::wm_class, std::move(name));
+    bool changed = assign(clients_.at(id).wm_class_name, std::move(instance));
+    changed |= assign(clients_.at(id).wm_class, std::move(name));
     if (changed)
         reconcile_metadata(id);
 }
 
 void State::window_type(xcb_window_t id, WindowType type)
 {
-    if (assign(id, &Client::ewmh_type, type))
+    if (assign(clients_.at(id).ewmh_type, type))
         apply_default_mode(id);
     reconcile_metadata(id);
 }
@@ -410,47 +420,26 @@ void State::window_type(xcb_window_t id, WindowType type)
 // Following a managed parent derives its presentation after relocation.
 void State::transient(xcb_window_t id, xcb_window_t parent)
 {
-    if (assign(id, &Client::transient_for, parent))
+    if (assign(clients_.at(id).transient_for, parent))
     {
         apply_default_mode(id);
         if (auto const* target = find(parent); target && relocate(id, target->monitor, target->workspace))
             if (auto const* floating = floating_mode(require(id)))
-            {
-                CenteredSize size{ floating->geometry.width, floating->geometry.height, parent };
-                geometry(id, resolve_geometry(id, size, std::nullopt));
-            }
+                geometry(id, resolve_geometry(id, { floating->geometry, parent }, std::nullopt));
     }
     reconcile_metadata(id);
 }
 
 // Exec handoff
 
-void State::restore_graph(restart::Snapshot const& snapshot, std::span<Client> observed)
+void State::restore_graph(restart::Snapshot const& snapshot)
 {
-    assert(clients_.empty());
     mutated();
-    for (auto& [id, fixture] : fixtures_)
-        if (auto const* saved = snapshot.find_fixture(id))
-            static_cast<FixtureIntent&>(fixture) = *saved;
     std::vector<Topology::Output> discovered;
     for (auto const& monitor : monitors_) discovered.push_back({ monitor.name, monitor.geometry });
     monitors_ = snapshot.monitors;
     focused_monitor_ = snapshot.focused_monitor;
-    for (auto& client : observed)
-    {
-        auto const* saved = snapshot.find(client.id);
-        if (!saved)
-            continue;
-        // The application's current state decides fullscreen; a surviving claim
-        // keeps its saved priority.
-        auto observed_claim = client.fullscreen_claim;
-        static_cast<ClientIntent&>(client) = *saved;
-        if (!observed_claim || !client.fullscreen_claim)
-            client.fullscreen_claim = observed_claim;
-        forget_missing_tile_slot(client);
-        next_recency_ = std::max(next_recency_, client.mru_order + 1);
-        clients_.emplace(client.id, std::move(client));
-    }
+    for (auto& [id, client] : clients_) forget_missing_tile_slot(client);
     rebind(std::move(discovered));
     // Filter only after merging: surviving workspace preferences have precedence
     // over incoming ones, even when their former target disappeared during exec.

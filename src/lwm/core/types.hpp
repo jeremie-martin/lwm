@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bitset>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -182,14 +183,10 @@ enum class WindowState : uint8_t
 
 struct WindowStates
 {
-    uint16_t bits = 0;
+    std::bitset<std::to_underlying(WindowState::Count)> bits;
 
-    bool has(WindowState state) const { return (bits >> static_cast<unsigned>(state)) & 1U; }
-    void set(WindowState state, bool enabled = true)
-    {
-        auto bit = static_cast<uint16_t>(1U << static_cast<unsigned>(state));
-        bits = enabled ? bits | bit : bits & static_cast<uint16_t>(~bit);
-    }
+    bool has(WindowState state) const { return bits[std::to_underlying(state)]; }
+    void set(WindowState state, bool enabled = true) { bits.set(std::to_underlying(state), enabled); }
     bool operator==(WindowStates const&) const = default;
 };
 
@@ -408,25 +405,16 @@ enum class LayoutStrategy
 };
 
 /// Stable name for a layout strategy, as configuration, commands and IPC JSON spell it.
-inline char const* layout_strategy_str(LayoutStrategy strategy)
-{
-    switch (strategy)
-    {
-        case LayoutStrategy::MasterStack:
-            return "master-stack";
-        case LayoutStrategy::Monocle:
-            return "monocle";
-    }
-    return "unknown";
-}
+inline constexpr std::string_view layout_names[] = { "master-stack", "monocle" };
+
+inline std::string_view layout_strategy_str(LayoutStrategy strategy) { return layout_names[std::to_underlying(strategy)]; }
 
 inline std::optional<LayoutStrategy> parse_layout_strategy(std::string_view name)
 {
-    if (name == "master-stack")
-        return LayoutStrategy::MasterStack;
-    if (name == "monocle")
-        return LayoutStrategy::Monocle;
-    return std::nullopt;
+    auto it = std::ranges::find(layout_names, name);
+    if (it == std::end(layout_names))
+        return std::nullopt;
+    return static_cast<LayoutStrategy>(it - layout_names);
 }
 
 struct Workspace
@@ -437,9 +425,12 @@ struct Workspace
     LayoutStrategy layout_strategy = LayoutStrategy::MasterStack;
     SplitRatioMap split_ratios; ///< Per-workspace split ratios, keyed by split index
 
-    auto find_window(xcb_window_t id) { return std::ranges::find(windows, id); }
-
-    auto find_window(xcb_window_t id) const { return std::ranges::find(windows, id); }
+    auto find_window(this auto& self, xcb_window_t id) { return std::ranges::find(self.windows, id); }
+    double ratio(SplitAddress address, double fallback) const
+    {
+        auto it = split_ratios.find(address);
+        return it == split_ratios.end() ? fallback : it->second;
+    }
     bool operator==(Workspace const&) const = default;
 };
 
@@ -465,7 +456,7 @@ struct Monitor
     size_t current_workspace = 0;
     size_t previous_workspace = 0;
 
-    Workspace const& current() const { return workspaces[current_workspace]; }
+    auto& current(this auto& self) { return self.workspaces[self.current_workspace]; }
 
     bool operator==(Monitor const&) const = default;
 };

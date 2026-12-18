@@ -31,6 +31,15 @@ inline bool intern_atoms(xcb_connection_t* connection, std::span<std::pair<char 
     return interned;
 }
 
+// Both ends of the command protocol need an unmapped property owner.
+inline xcb_window_t input_window(xcb_connection_t* connection, xcb_window_t root, uint32_t events = 0)
+{
+    auto window = xcb_generate_id(connection);
+    xcb_create_window(connection, 0, window, root, -1, -1, 1, 1, 0,
+                      XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &events);
+    return window;
+}
+
 // Sends a format-32 ClientMessage about `window` to its clients selecting `mask`; an
 // empty mask reaches the window's creator.
 inline void send_message(xcb_connection_t* connection, xcb_window_t window, xcb_atom_t type, uint32_t mask,

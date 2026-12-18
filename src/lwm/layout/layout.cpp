@@ -8,8 +8,7 @@ namespace lwm {
 namespace {
 // Split indices follow successive cuts: master/stack, then each stack slot.
 // Padding surrounds the frames and separates neighbours.
-template <class Slot, class Split>
-void visit_layout(size_t count, Geometry area, Workspace const& workspace, Layout const& layout, Slot slot, Split split)
+void visit_layout(Layout const& layout, size_t count, Geometry area, Workspace const& workspace, auto visit)
 {
     int32_t gap = static_cast<int32_t>(layout.padding);
     area = { geometry_coordinate(area.x + gap),
@@ -20,38 +19,30 @@ void visit_layout(size_t count, Geometry area, Workspace const& workspace, Layou
     {
         if (workspace.layout_strategy == LayoutStrategy::Monocle || i + 1 == count)
         {
-            slot(i, area);
+            visit(i, area, nullptr);
             continue;
         }
         bool horizontal = i == 0;
         SplitAddress address{ static_cast<uint32_t>(i) };
-        double ratio = horizontal ? layout.config.default_ratio : 1.0 / static_cast<double>(count - i);
-        if (auto it = workspace.split_ratios.find(address); it != workspace.split_ratios.end())
-            ratio = it->second;
-        int32_t available = std::max<int32_t>(0, (horizontal ? area.width : area.height) - gap);
+        double fallback = horizontal ? layout.config.default_ratio : 1.0 / static_cast<double>(count - i);
+        double ratio = workspace.ratio(address, fallback);
+        auto& origin = horizontal ? area.x : area.y;
+        auto& extent = horizontal ? area.width : area.height;
+        int32_t cross = horizontal ? area.y : area.x;
+        int32_t available = std::max(0, extent - gap);
         int32_t first = static_cast<int32_t>(std::floor(available * ratio));
-        Geometry allocated = area;
-        split(SplitHitResult{ address,
+        SplitHitResult split{ address,
                               horizontal ? SplitDirection::Horizontal : SplitDirection::Vertical,
                               ratio,
-                              (horizontal ? area.x : area.y) + first + gap / 2,
+                              origin + first + gap / 2,
                               available,
-                              horizontal ? area.y : area.x,
-                              horizontal ? area.y + static_cast<int32_t>(area.height)
-                                         : area.x + static_cast<int32_t>(area.width) });
-        if (horizontal)
-        {
-            allocated.width = static_cast<uint16_t>(std::max(1, first));
-            area.x = geometry_coordinate(area.x + first + gap);
-            area.width = static_cast<uint16_t>(std::max(1, available - first));
-        }
-        else
-        {
-            allocated.height = static_cast<uint16_t>(std::max(1, first));
-            area.y = geometry_coordinate(area.y + first + gap);
-            area.height = static_cast<uint16_t>(std::max(1, available - first));
-        }
-        slot(i, allocated);
+                              cross,
+                              cross + (horizontal ? area.height : area.width) };
+        Geometry allocated = area;
+        (horizontal ? allocated.width : allocated.height) = geometry_extent(first);
+        origin = geometry_coordinate(origin + first + gap);
+        extent = geometry_extent(available - first);
+        visit(i, allocated, &split);
     }
 }
 
@@ -60,14 +51,8 @@ void visit_layout(size_t count, Geometry area, Workspace const& workspace, Layou
 std::vector<Geometry> Layout::arrange(size_t count, Geometry area, Workspace const& workspace) const
 {
     std::vector<Geometry> slots(count);
-    visit_layout(
-        count,
-        area,
-        workspace,
-        *this,
-        [&](size_t i, Geometry geometry) { slots[i] = geometry; },
-        [](SplitHitResult const&) {}
-    );
+    auto store = [&](size_t i, Geometry frame, SplitHitResult const*) { slots[i] = frame; };
+    visit_layout(*this, count, area, workspace, store);
     return slots;
 }
 
@@ -77,24 +62,17 @@ size_t Layout::drop_target_index(size_t count, Geometry area, Workspace const& w
         return 0;
     size_t best = 0;
     int64_t distance = std::numeric_limits<int64_t>::max();
-    visit_layout(
-        count,
-        area,
-        workspace,
-        *this,
-        [&](size_t i, Geometry slot)
+    auto consider = [&](size_t i, Geometry slot, SplitHitResult const*)
+    {
+        int64_t dx = std::max({ slot.x - x, x - (slot.x + slot.width), 0 });
+        int64_t dy = std::max({ slot.y - y, y - (slot.y + slot.height), 0 });
+        if (auto d = dx * dx + dy * dy; d < distance)
         {
-            int32_t dx = std::max({ static_cast<int32_t>(slot.x) - x, x - (slot.x + slot.width), 0 });
-            int32_t dy = std::max({ static_cast<int32_t>(slot.y) - y, y - (slot.y + slot.height), 0 });
-            int64_t d = static_cast<int64_t>(dx) * dx + static_cast<int64_t>(dy) * dy;
-            if (d < distance)
-            {
-                distance = d;
-                best = i;
-            }
-        },
-        [](SplitHitResult const&) {}
-    );
+            distance = d;
+            best = i;
+        }
+    };
+    visit_layout(*this, count, area, workspace, consider);
     return best;
 }
 
@@ -104,26 +82,21 @@ Layout::hit_test(size_t count, Geometry area, Workspace const& workspace, int16_
     if (count < 2 || workspace.layout_strategy == LayoutStrategy::Monocle)
         return std::nullopt;
     std::optional<SplitHitResult> best;
-    int32_t distance = std::numeric_limits<int32_t>::max();
-    visit_layout(
-        count,
-        area,
-        workspace,
-        *this,
-        [](size_t, Geometry) {},
-        [&](SplitHitResult const& split)
+    int32_t distance = static_cast<int32_t>(config.resize_grab_threshold) + 1;
+    auto consider = [&](size_t, Geometry, SplitHitResult const* split)
+    {
+        if (!split)
+            return;
+        bool horizontal = split->direction == SplitDirection::Horizontal;
+        int32_t cross = horizontal ? y : x;
+        int32_t d = std::abs((horizontal ? x : y) - split->split_pixel_pos);
+        if (cross >= split->cross_min && cross <= split->cross_max && d < distance)
         {
-            bool horizontal = split.direction == SplitDirection::Horizontal;
-            int32_t cross = horizontal ? y : x;
-            int32_t d = std::abs((horizontal ? x : y) - split.split_pixel_pos);
-            if (cross >= split.cross_min && cross <= split.cross_max
-                && d <= static_cast<int32_t>(config.resize_grab_threshold) && d < distance)
-            {
-                distance = d;
-                best = split;
-            }
+            distance = d;
+            best = *split;
         }
-    );
+    };
+    visit_layout(*this, count, area, workspace, consider);
     return best;
 }
 

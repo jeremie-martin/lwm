@@ -81,14 +81,20 @@ Fixture const* State::find_fixture(xcb_window_t id) const
     return it == fixtures_.end() ? nullptr : &it->second;
 }
 
-std::vector<xcb_window_t> State::registered_windows() const
+std::vector<xcb_window_t> State::registered_windows(std::span<Projected const> clients) const
 {
-    std::vector<std::pair<uint64_t, xcb_window_t>> ranked;
-    for (auto const& [id, client] : clients_) ranked.emplace_back(client.order, id);
-    for (auto const& [id, fixture] : fixtures_) ranked.emplace_back(fixture.order, id);
-    std::ranges::sort(ranked);
+    std::vector<Fixture const*> fixtures;
+    for (auto const& [id, fixture] : fixtures_) fixtures.push_back(&fixture);
+    std::ranges::sort(fixtures, { }, &Fixture::order);
     std::vector<xcb_window_t> windows;
-    for (auto const& [order, id] : ranked) windows.push_back(id);
+    windows.reserve(clients.size() + fixtures.size());
+    auto next = fixtures.begin();
+    for (auto const& [client, presentation] : clients)
+    {
+        while (next != fixtures.end() && (*next)->order < client->order) windows.push_back((*next++)->id);
+        windows.push_back(client->id);
+    }
+    for (; next != fixtures.end(); ++next) windows.push_back((*next)->id);
     return windows;
 }
 
@@ -102,12 +108,6 @@ Client& State::edit(xcb_window_t id)
 {
     mutated();
     return clients_.at(id);
-}
-
-Workspace& State::edit_workspace(size_t monitor, size_t workspace)
-{
-    mutated();
-    return monitors_.at(monitor).workspaces.at(workspace);
 }
 
 // Registry
@@ -146,11 +146,8 @@ void State::insert_fixture(xcb_window_t id, WindowRole role, DockStrut strut)
 
 void State::reserve(xcb_window_t id, DockStrut strut)
 {
-    auto it = fixtures_.find(id);
-    if (it == fixtures_.end() || it->second.strut == strut)
-        return;
-    mutated();
-    it->second.strut = strut;
+    if (auto it = fixtures_.find(id); it != fixtures_.end())
+        assign(it->second.strut, strut);
 }
 
 bool State::close(xcb_window_t id, bool deletable)
@@ -221,13 +218,14 @@ bool State::in_view(Client const& client) const
 std::vector<xcb_window_t> State::fullscreen_owners() const
 {
     std::vector<xcb_window_t> owners(monitors_.size(), XCB_NONE);
-    std::vector<uint64_t> claims(monitors_.size(), 0);
     for (auto const& [id, client] : clients_)
-        if (client.fullscreen_claim > claims[client.monitor] && in_view(client))
-        {
-            claims[client.monitor] = client.fullscreen_claim;
-            owners[client.monitor] = id;
-        }
+    {
+        if (!client.fullscreen() || !in_view(client))
+            continue;
+        auto& owner = owners[client.monitor];
+        if (!owner || client.fullscreen_claim > require(owner).fullscreen_claim)
+            owner = id;
+    }
     return owners;
 }
 
@@ -239,32 +237,29 @@ State::FullscreenVisibility State::fullscreen_visibility() const
 
     // Reverse the managed parent links once. Walking outward from each owner
     // visits every descendant at most once per owner, even with cyclic hints.
-    std::unordered_map<xcb_window_t, std::vector<xcb_window_t>> children;
+    std::unordered_multimap<xcb_window_t, xcb_window_t> children;
     for (auto const& [id, client] : clients_)
         if (client.transient_for != XCB_NONE)
-            children[client.transient_for].push_back(id);
-    std::unordered_set<xcb_window_t> visited;
+            children.emplace(client.transient_for, id);
+    // A child has one parent, so distinct branches cannot meet. A cycle
+    // reachable from the owner must lead back to the owner itself.
     std::vector<xcb_window_t> pending;
-    for (size_t monitor = 0; monitor < result.owners.size(); ++monitor)
+    for (auto [monitor, owner] : result.owners | std::views::enumerate)
     {
-        auto owner = result.owners[monitor];
         if (owner == XCB_NONE)
             continue;
-        visited.clear();
-        visited.insert(owner);
         pending.push_back(owner);
         while (!pending.empty())
         {
             auto window = pending.back();
             pending.pop_back();
-            // Intermediate windows may live elsewhere or be hidden. Only the
-            // descendant's own monitor determines which owner exempts it.
-            if (require(window).monitor == monitor)
+            // Intermediate windows may live elsewhere or be hidden.
+            if (require(window).monitor == static_cast<size_t>(monitor))
                 result.exempt.insert(window);
-            if (auto it = children.find(window); it != children.end())
-                for (auto child : it->second)
-                    if (visited.insert(child).second)
-                        pending.push_back(child);
+            auto [first, last] = children.equal_range(window);
+            for (; first != last; ++first)
+                if (first->second != owner)
+                    pending.push_back(first->second);
         }
     }
     return result;
@@ -343,7 +338,7 @@ bool State::cycle_focus(bool forward)
         return false;
     }
     auto order = std::move(focus_cycle_);
-    focus(target);
+    select_focus(target);
     focus_cycle_ = std::move(order);
     return true;
 }
@@ -363,23 +358,22 @@ void State::select_focus(xcb_window_t id, uint32_t time, bool record_user_time)
 
 void State::focus_monitor(size_t monitor)
 {
-    if (monitor < monitors_.size() && focused_monitor_ != monitor)
-    {
-        mutated();
-        focused_monitor_ = monitor;
+    if (monitor < monitors_.size() && assign(focused_monitor_, monitor))
         focus_cycle_.clear();
-    }
 }
 
-bool State::settle(uint32_t input_time)
+State::Settlement State::settle(uint32_t input_time)
 {
-    if (drag_ && !drag_valid())
+    // Cancelling a preview and selecting eligible focus leave claims and
+    // workspace visibility intact.
+    auto fullscreen = fullscreen_visibility();
+    if (drag_ && !drag_valid(fullscreen))
         end_drag(false);
     // Repair a selection that lost its client or eligibility, and fill an empty
     // one unless the user released focus.
     auto const* active = find(active_window_);
-    if (active ? !focusable(*active) : active_window_ != XCB_NONE || !focus_released_)
-        if (auto target = focus::fallback(*this, focused_monitor_); target != active_window_)
+    if (active ? !focusable(*active, fullscreen) : active_window_ != XCB_NONE || !focus_released_)
+        if (auto target = focus::fallback(*this, focused_monitor_, fullscreen); target != active_window_)
             select_focus(target, 0, false);
     auto request = std::exchange(focus_request_, std::nullopt);
     if (request && find(active_window_))
@@ -391,10 +385,10 @@ bool State::settle(uint32_t input_time)
         if (request->record_user_time && time)
             client.user_time = time;
         if (client.tiled())
-            edit_workspace(client.monitor, client.workspace).preferred_tile = XCB_NONE;
+            monitors_[client.monitor].workspaces[client.workspace].preferred_tile = XCB_NONE;
         client.urgency = { };
     }
-    return request.has_value();
+    return { request.has_value(), std::move(fullscreen) };
 }
 
 void State::hover(xcb_window_t window, int16_t x, int16_t y)
@@ -403,8 +397,8 @@ void State::hover(xcb_window_t window, int16_t x, int16_t y)
         return;
     if (auto const* client = find(window))
     {
-        if (window != active_window_ && visible(*client))
-            focus(window);
+        if (window != active_window_ && focusable(*client))
+            select_focus(window);
         return;
     }
     auto monitor = monitor_at(monitors_, x, y);
@@ -484,7 +478,7 @@ std::expected<void, std::string> State::relocate(
         attach(client, tile_index);
     bool active = active_window_ == id;
     if (tiled && !client.iconic && (active || !shows(monitor, workspace)))
-        edit_workspace(monitor, workspace).preferred_tile = id;
+        monitors_[monitor].workspaces[workspace].preferred_tile = id;
     if (active && in_view(client))
         focus_monitor(monitor);
     return { };
@@ -529,17 +523,9 @@ void State::set_mode(xcb_window_t id, bool floating)
     attach(client, index);
 }
 
-// Explicit preferences replace classification defaults; an unchanged one is no mutation.
-template <typename T> void State::prefer(xcb_window_t id, std::optional<T> ClientPreferences::* field, T value)
-{
-    auto preferences = require(id).preferences;
-    preferences.*field = value;
-    assign(id, &Client::preferences, preferences);
-}
-
 void State::floating(xcb_window_t id, bool enabled)
 {
-    prefer(id, &ClientPreferences::floating, enabled);
+    assign(clients_.at(id).preferences.floating, enabled);
     set_mode(id, enabled);
 }
 
@@ -568,16 +554,14 @@ bool State::move_to_monitor(int direction)
 
 void State::geometry(xcb_window_t id, Geometry rectangle)
 {
-    auto* mode = floating_mode(clients_.at(id));
-    if (!mode || mode->geometry == rectangle)
-        return;
-    mutated();
-    mode->geometry = rectangle;
+    if (auto* mode = floating_mode(clients_.at(id)))
+        assign(mode->geometry, rectangle);
 }
 
 void State::swap_tiles(size_t monitor, size_t a, size_t b)
 {
-    auto& windows = edit_workspace(monitor, monitors_.at(monitor).current_workspace).windows;
+    mutated();
+    auto& windows = monitors_.at(monitor).current().windows;
     std::swap(windows.at(a), windows.at(b));
 }
 
@@ -659,35 +643,33 @@ void State::maximize(xcb_window_t id, bool horizontal, bool vertical)
     c.maximized_vert = vertical;
 }
 
-void State::modal(xcb_window_t id, bool enabled) { assign(id, &Client::modal, enabled); }
+void State::modal(xcb_window_t id, bool enabled) { assign(clients_.at(id).modal, enabled); }
 
-void State::layer(xcb_window_t id, LayerHint hint) { prefer(id, &ClientPreferences::layer, hint); }
+void State::layer(xcb_window_t id, LayerHint hint) { assign(clients_.at(id).preferences.layer, hint); }
 
-void State::skip_taskbar(xcb_window_t id, bool enabled) { prefer(id, &ClientPreferences::skip_taskbar, enabled); }
+void State::skip_taskbar(xcb_window_t id, bool enabled) { assign(clients_.at(id).preferences.skip_taskbar, enabled); }
 
-void State::skip_pager(xcb_window_t id, bool enabled) { prefer(id, &ClientPreferences::skip_pager, enabled); }
+void State::skip_pager(xcb_window_t id, bool enabled) { assign(clients_.at(id).preferences.skip_pager, enabled); }
 
 // The active window already has the user's attention.
 void State::urgency(xcb_window_t id, bool Urgency::* source, bool enabled)
 {
     if (enabled && id == active_window_)
         return;
-    auto urgency = require(id).urgency;
-    urgency.*source = enabled;
-    assign(id, &Client::urgency, urgency);
+    assign(clients_.at(id).urgency.*source, enabled);
 }
 
 void State::fullscreen_monitors(xcb_window_t id, std::optional<FullscreenMonitors> value)
 {
-    assign(id, &Client::fullscreen_monitors, value);
+    assign(clients_.at(id).fullscreen_monitors, value);
 }
 
 // Metadata
 
 void State::focus_hints(xcb_window_t id, bool input, bool take_focus)
 {
-    assign(id, &Client::accepts_input, input);
-    assign(id, &Client::supports_take_focus, take_focus);
+    assign(clients_.at(id).accepts_input, input);
+    assign(clients_.at(id).supports_take_focus, take_focus);
 }
 
 // Workspaces and monitors
@@ -733,16 +715,13 @@ void State::toggle_workspace() { switch_workspace(focused_monitor_, monitors_[fo
 
 void State::layout(size_t monitor, LayoutStrategy strategy)
 {
-    if (monitors_.at(monitor).current().layout_strategy != strategy)
-        edit_workspace(monitor, monitors_[monitor].current_workspace).layout_strategy = strategy;
+    assign(monitors_.at(monitor).current().layout_strategy, strategy);
 }
 
 void State::ratio(size_t monitor, SplitAddress address, double value)
 {
-    value = config_.layout.clamp_ratio(value);
-    auto const& ratios = monitors_.at(monitor).current().split_ratios;
-    if (auto it = ratios.find(address); it == ratios.end() || it->second != value)
-        edit_workspace(monitor, monitors_[monitor].current_workspace).split_ratios[address] = value;
+    // Zero is outside the configured bounds, so insertion always counts.
+    assign(monitors_.at(monitor).current().split_ratios[address], config_.layout.clamp_ratio(value));
 }
 
 bool State::set_ratio(double value)
@@ -755,23 +734,20 @@ bool State::set_ratio(double value)
 
 void State::adjust_ratio(double delta)
 {
-    auto const& ratios = monitors_[focused_monitor_].current().split_ratios;
-    auto it = ratios.find(SplitAddress{ 0 });
-    double current = it == ratios.end() ? config_.layout.default_ratio : it->second;
+    double current = monitors_[focused_monitor_].current().ratio({ 0 }, config_.layout.default_ratio);
     if (double adjusted = config_.layout.clamp_ratio(current + delta); adjusted != current)
         ratio(focused_monitor_, SplitAddress{ 0 }, adjusted);
 }
 
 void State::erase_ratio(size_t monitor, SplitAddress address)
 {
-    if (monitors_.at(monitor).current().split_ratios.contains(address))
-        edit_workspace(monitor, monitors_[monitor].current_workspace).split_ratios.erase(address);
+    if (monitors_.at(monitor).current().split_ratios.erase(address))
+        mutated();
 }
 
 void State::reset_ratios(size_t monitor)
 {
-    if (!monitors_.at(monitor).current().split_ratios.empty())
-        edit_workspace(monitor, monitors_[monitor].current_workspace).split_ratios.clear();
+    assign(monitors_.at(monitor).current().split_ratios, SplitRatioMap{ });
 }
 
 // Configuration
@@ -799,9 +775,7 @@ void State::replace_topology(Topology topology)
 {
     assert(!topology.outputs.empty());
     // The root extent shapes dock projections even when the outputs are unchanged.
-    if (!(screen_ == topology.screen))
-        mutated();
-    screen_ = topology.screen;
+    assign(screen_, topology.screen);
     // Renumbered heads change what index-based monitor hints name.
     auto heads = std::ranges::to<std::vector>(topology.outputs | std::views::transform(&Topology::Output::geometry));
     if (heads_ != heads)
@@ -841,11 +815,7 @@ void State::rebind(std::vector<Topology::Output> outputs)
     for (auto& monitor : monitors_)
         for (auto& workspace : monitor.workspaces)
             for (auto& [address, ratio] : workspace.split_ratios)
-                if (auto bounded = config_.layout.clamp_ratio(ratio); bounded != ratio)
-                {
-                    mutated();
-                    ratio = bounded;
-                }
+                assign(ratio, config_.layout.clamp_ratio(ratio));
     bool topology_changed = !std::ranges::equal(monitors_, outputs, [](auto const& a, auto const& b)
         { return a.name == b.name && a.geometry == b.geometry; });
     if (!topology_changed && std::ranges::all_of(monitors_, [&](auto const& monitor)
@@ -920,7 +890,7 @@ restart::Snapshot State::snapshot() const
     snapshot.focused_monitor = focused_monitor_;
     snapshot.active = active_window_;
     snapshot.focus_released = focus_released_;
-    for (auto const& monitor : monitors_) snapshot.monitors.push_back(monitor);
+    snapshot.monitors = monitors_;
     for (auto const* client : clients_by_order()) snapshot.clients.push_back(*client);
     for (auto const& slot : named_scratchpads_)
         if (slot.claimed_window() != XCB_NONE || slot.pending_launch())

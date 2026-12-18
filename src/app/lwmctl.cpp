@@ -82,9 +82,7 @@ int run(std::string const& request, std::chrono::milliseconds timeout)
     auto wm = x.lwm_owner(XCB_EVENT_MASK_STRUCTURE_NOTIFY);
     if (wm == XCB_NONE)
         throw std::runtime_error("lwm is not running");
-    xcb_window_t requester = xcb_generate_id(conn);
-    uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE;
-    xcb_create_window(conn, 0, requester, x.root(), -1, -1, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &events);
+    auto requester = lwm::input_window(conn, x.root(), XCB_EVENT_MASK_PROPERTY_CHANGE);
     xcb_change_property(conn, XCB_PROP_MODE_REPLACE, requester, x.command, x.utf8, 8, request.size(), request.data());
     lwm::send_message(conn, wm, x.command, XCB_EVENT_MASK_NO_EVENT, { .data32 = { requester } });
     xcb_flush(conn);

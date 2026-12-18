@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <rfl/DefaultIfMissing.hpp>
+#include <rfl/Flatten.hpp>
 #include <rfl/Literal.hpp>
 #include <rfl/NoExtraFields.hpp>
 #include <rfl/Rename.hpp>
@@ -44,10 +46,6 @@ struct Layout
     std::optional<double> default_ratio, min_ratio;
     OptionalInteger<1, 100> resize_grab_threshold;
 };
-struct Focus
-{
-    Flag warp_cursor_on_monitor_change;
-};
 struct Workspaces
 {
     std::vector<std::string> names; ///< The list is the workspace count
@@ -60,8 +58,7 @@ struct Match
 };
 struct RuleMatch
 {
-    rfl::Rename<"class", Text> class_name;
-    Text instance, title;
+    rfl::Flatten<Match> patterns;
     // Only these types become clients; docks, desktops and popups are never ruled.
     std::optional<rfl::Literal<"normal", "dialog", "utility", "toolbar", "menu", "splash">> type;
     Flag transient;
@@ -106,15 +103,15 @@ struct WorkspaceKeys
 };
 struct Config
 {
-    std::optional<Appearance> appearance;
-    std::optional<Layout> layout;
-    std::optional<Focus> focus;
+    Appearance appearance;
+    Layout layout;
+    FocusConfig focus;
     std::optional<Workspaces> workspaces;
-    std::optional<std::vector<Scratchpad>> scratchpads;
-    std::optional<std::map<std::string, BindAction>> binds;
-    std::optional<std::vector<WorkspaceKeys>> workspace_keys;
-    std::optional<std::map<std::string, BindAction>> mousebinds;
-    std::optional<std::vector<Rule>> rules;
+    std::vector<Scratchpad> scratchpads;
+    std::map<std::string, BindAction> binds;
+    std::vector<WorkspaceKeys> workspace_keys;
+    std::map<std::string, BindAction> mousebinds;
+    std::vector<Rule> rules;
 };
 
 } // namespace schema
@@ -125,22 +122,12 @@ template <typename T, typename Value> void assign(std::optional<Value> const& in
         output = static_cast<T>(input->value());
 }
 
-template <typename T, typename Handler>
-void for_each(std::optional<std::vector<T>> const& input, std::string const& name, Handler handler)
-{
-    if (input)
-        for (size_t i = 0; i < input->size(); ++i) handler((*input)[i], "[[" + name + "]]#" + std::to_string(i));
-}
-
 uint16_t parse_modifiers(std::string_view text, std::string const& context)
 {
     uint16_t result = 0;
-    if (text.empty())
-        return result;
-    for (size_t start = 0;;)
+    for (auto part : text | std::views::split('+'))
     {
-        auto end = text.find('+', start);
-        auto token = text.substr(start, end == text.npos ? end : end - start);
+        std::string_view token(part);
         uint16_t mask = 0;
         if (token == "super")
             mask = XCB_MOD_MASK_4;
@@ -155,10 +142,8 @@ uint16_t parse_modifiers(std::string_view text, std::string const& context)
         if (result & mask)
             throw std::runtime_error(context + " repeats modifier '" + std::string(token) + "'");
         result |= mask;
-        if (end == text.npos)
-            return result;
-        start = end + 1;
     }
+    return result;
 }
 
 xcb_keysym_t parse_keysym(std::string const& key, std::string const& context)
@@ -185,7 +170,7 @@ std::pair<uint16_t, std::string> parse_combo(std::string const& combo, std::stri
     return { parse_modifiers(std::string_view(combo).substr(0, separator), context), combo.substr(separator + 1) };
 }
 
-template <typename Match> WindowMatcher parse_matchers(Match const& input, std::string const& context)
+WindowMatcher parse_matchers(schema::Match const& input, std::string const& context)
 {
     auto pattern = [&](schema::Text const& text, char const* key) -> std::optional<std::regex>
     {
@@ -283,9 +268,11 @@ void parse_scratchpad(schema::Scratchpad const& input, std::string const& contex
     config.scratchpads.push_back(std::move(scratchpad));
 }
 
-void add_binding(Config& config, KeyBinding binding, Action action, std::string const& context)
+template <typename Key, typename Value>
+void add_binding(std::map<Key, Value>& bindings, std::type_identity_t<Key> binding, std::type_identity_t<Value> action,
+                 std::string const& context)
 {
-    if (!config.keybinds.emplace(binding, std::move(action)).second)
+    if (!bindings.emplace(binding, std::move(action)).second)
         throw std::runtime_error(context + " duplicates an existing binding");
 }
 
@@ -294,7 +281,7 @@ void parse_rule(schema::Rule const& input, std::string const& context, Config& c
     WindowRuleConfig rule;
     if (input.match)
     {
-        rule.match = parse_matchers(*input.match, context + ".match");
+        rule.match = parse_matchers(input.match->patterns.get(), context + ".match");
         if (auto const& type = input.match->type)
             rule.type = std::array{ WindowType::Normal, WindowType::Dialog, WindowType::Utility,
                                     WindowType::Toolbar, WindowType::Menu, WindowType::Splash }[type->value()];
@@ -354,98 +341,85 @@ ConfigLoadResult parse_config(std::string_view text, std::string const& source)
     try
     {
         auto document = toml::parse(text, source);
-        auto decoded = rfl::toml::read<schema::Config, rfl::NoExtraFields>(&document);
+        auto decoded = rfl::toml::read<schema::Config, rfl::NoExtraFields, rfl::DefaultIfMissing>(&document);
         if (!decoded)
             throw std::runtime_error(decoded.error().what());
-        auto const& input = *decoded;
+        auto& input = *decoded;
         Config config;
-        if (auto const& appearance = input.appearance)
+        config.focus = input.focus;
+        assign(input.appearance.padding, config.appearance.padding);
+        assign(input.appearance.border_width, config.appearance.border_width);
+        assign(input.appearance.border_color, config.appearance.border_color);
+        assign(input.appearance.urgent_border_color, config.appearance.urgent_border_color);
+
+        auto const& layout = input.layout;
+        if (layout.strategy)
         {
-            assign(appearance->padding, config.appearance.padding);
-            assign(appearance->border_width, config.appearance.border_width);
-            assign(appearance->border_color, config.appearance.border_color);
-            assign(appearance->urgent_border_color, config.appearance.urgent_border_color);
+            auto strategy = parse_layout_strategy(*layout.strategy);
+            if (!strategy)
+                throw std::runtime_error("[layout].strategy has unknown value '" + *layout.strategy + "'");
+            config.layout.strategy = *strategy;
         }
-        if (auto const& layout = input.layout)
-        {
-            if (layout->strategy)
-            {
-                auto strategy = parse_layout_strategy(*layout->strategy);
-                if (!strategy)
-                    throw std::runtime_error("[layout].strategy has unknown value '" + *layout->strategy + "'");
-                config.layout.strategy = *strategy;
-            }
-            config.layout.min_ratio = layout->min_ratio.value_or(config.layout.min_ratio);
-            if (!(config.layout.min_ratio >= 0.05 && config.layout.min_ratio <= 0.45))
-                throw std::runtime_error("[layout].min_ratio must be in range 0.05..0.45");
-            if (layout->default_ratio)
-                config.layout.default_ratio =
-                    parse_ratio(*layout->default_ratio, "[layout].default_ratio", config.layout);
-            assign(layout->resize_grab_threshold, config.layout.resize_grab_threshold);
-        }
-        if (input.focus)
-            config.focus.warp_cursor_on_monitor_change = input.focus->warp_cursor_on_monitor_change.value_or(config.focus.warp_cursor_on_monitor_change);
+        config.layout.min_ratio = layout.min_ratio.value_or(config.layout.min_ratio);
+        if (!(config.layout.min_ratio >= 0.05 && config.layout.min_ratio <= 0.45))
+            throw std::runtime_error("[layout].min_ratio must be in range 0.05..0.45");
+        if (layout.default_ratio)
+            config.layout.default_ratio = parse_ratio(*layout.default_ratio, "[layout].default_ratio", config.layout);
+        assign(layout.resize_grab_threshold, config.layout.resize_grab_threshold);
         if (input.workspaces)
         {
             if (input.workspaces->names.empty() || input.workspaces->names.size() > 65535)
                 throw std::runtime_error("[workspaces].names must contain 1..65535 entries");
             if (std::ranges::any_of(input.workspaces->names, [](auto const& name) { return name.contains('\0'); }))
                 throw std::runtime_error("[workspaces].names must not contain NUL");
-            config.workspaces = input.workspaces->names;
+            config.workspaces = std::move(input.workspaces->names);
         }
         // Resolve declarations before their use sites. No unresolved input escapes this load.
-        for_each(input.scratchpads, "scratchpads", [&](auto const& value, auto const& context) { parse_scratchpad(value, context, config); });
-        if (input.binds)
-            for (auto const& [combo, action] : *input.binds)
+        for (auto const& [i, pad] : input.scratchpads | std::views::enumerate)
+            parse_scratchpad(pad, "[[scratchpads]]#" + std::to_string(i), config);
+        for (auto const& [combo, action] : input.binds)
+        {
+            auto context = "[binds]." + combo;
+            auto [modifier, key] = parse_combo(combo, context);
+            KeyBinding binding{ modifier, parse_keysym(key, context) };
+            add_binding(config.keybinds, binding, parse_binding(action, context, config), context);
+        }
+        for (auto const& [group, value] : input.workspace_keys | std::views::enumerate)
+        {
+            auto context = "[[workspace_keys]]#" + std::to_string(group);
+            if (!value.switch_mod.value() && !value.move)
+                throw std::runtime_error(context + " must define switch, move, or both");
+            if (value.keys.size() != config.workspaces.size())
+                throw std::runtime_error(context + ".keys must contain exactly " + std::to_string(config.workspaces.size()) + " entries");
+            auto select = value.switch_mod.value().transform(
+                [&](auto const& text) { return parse_modifiers(text, context + ".switch"); }
+            );
+            auto move = value.move.transform([&](auto const& text) { return parse_modifiers(text, context + ".move"); });
+            for (size_t i = 0; i < value.keys.size(); ++i)
             {
-                auto context = "[binds]." + combo;
-                auto [modifier, key] = parse_combo(combo, context);
-                add_binding(config, { modifier, parse_keysym(key, context) }, parse_binding(action, context, config), context);
+                auto where = context + ".keys[" + std::to_string(i) + "]";
+                auto key = parse_keysym(value.keys[i], where);
+                if (select)
+                    add_binding(config.keybinds, { *select, key }, action::SwitchWorkspace{ i }, where);
+                if (move)
+                    add_binding(config.keybinds, { *move, key }, action::MoveToWorkspace{ i }, where);
             }
-        for_each(
-            input.workspace_keys,
-            "workspace_keys",
-            [&](auto const& value, auto const& context)
-            {
-                if (!value.switch_mod.value() && !value.move)
-                    throw std::runtime_error(context + " must define switch, move, or both");
-                if (value.keys.size() != config.workspaces.size())
-                    throw std::runtime_error(
-                        context + ".keys must contain exactly " + std::to_string(config.workspaces.size()) + " entries"
-                    );
-                for (size_t i = 0; i < value.keys.size(); ++i)
-                {
-                    auto key_context = context + ".keys[" + std::to_string(i) + "]";
-                    auto keysym = parse_keysym(value.keys[i], key_context);
-                    if (auto const& mod = value.switch_mod.value())
-                        add_binding(config, { parse_modifiers(*mod, context + ".switch"), keysym }, action::SwitchWorkspace{ i }, key_context);
-                    if (auto const& mod = value.move)
-                        add_binding(config, { parse_modifiers(*mod, context + ".move"), keysym }, action::MoveToWorkspace{ i }, key_context);
-                }
-            }
-        );
-        if (input.mousebinds)
-            for (auto const& [combo, action] : *input.mousebinds)
-            {
-                auto context = "[mousebinds]." + combo;
-                auto [modifier, button] = parse_combo(combo, context);
-                int value = 0;
-                auto [end, error] = std::from_chars(button.data(), button.data() + button.size(), value);
-                if (error != std::errc{} || end != button.data() + button.size() || value < 1 || value > 255)
-                    throw std::runtime_error(context + " must end with a button number 1..255");
-                if (std::ranges::any_of(config.mousebinds, [&](auto const& bind) { return bind.modifier == modifier && bind.button == value; }))
-                    throw std::runtime_error(context + " duplicates an existing binding");
-                auto const* text = std::get_if<std::string>(&action);
-                config.mousebinds.push_back({ modifier, static_cast<uint8_t>(value),
-                                              text && *text == "move"     ? MouseGrip::Move
-                                              : text && *text == "resize" ? MouseGrip::Resize
-                                                                          : std::variant<MouseGrip, Action>{ parse_binding(action, context, config) } });
-            }
-        for_each(
-            input.rules,
-            "rules",
-            [&](auto const& value, auto const& context) { parse_rule(value, context, config); }
-        );
+        }
+        for (auto const& [combo, action] : input.mousebinds)
+        {
+            auto context = "[mousebinds]." + combo;
+            auto [modifier, button] = parse_combo(combo, context);
+            uint8_t value = 0;
+            auto [end, error] = std::from_chars(button.data(), button.data() + button.size(), value);
+            if (error != std::errc{} || end != button.data() + button.size() || !value)
+                throw std::runtime_error(context + " must end with a button number 1..255");
+            auto const* text = std::get_if<std::string>(&action);
+            MouseAction target = text && *text == "move" ? MouseGrip::Move
+                : text && *text == "resize" ? MouseGrip::Resize : MouseAction{ parse_binding(action, context, config) };
+            add_binding(config.mousebinds, { modifier, value }, std::move(target), context);
+        }
+        for (auto const& [i, rule] : input.rules | std::views::enumerate)
+            parse_rule(rule, "[[rules]]#" + std::to_string(i), config);
         return config;
     }
     catch (std::exception const& error)

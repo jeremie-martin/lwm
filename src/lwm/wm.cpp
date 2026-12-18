@@ -6,7 +6,6 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
-#include <poll.h>
 #include <spawn.h>
 #include <unistd.h>
 #include <xcb/xcb_icccm.h>
@@ -22,12 +21,12 @@ WindowManager::WindowManager(Config config, std::string config_path)
     create_wm_window();
     setup_root();
     claim_wm_ownership();
-    bool restarted = release_predecessor();
+    auto [restarted, snapshot] = release_predecessor();
     create_cursors();
     grab_buttons();
     refresh_topology();
     ewmh_.advertise(wm_window_, atoms_.lwm_window_class);
-    scan_existing_windows(restarted);
+    scan_existing_windows(restarted, snapshot ? &*snapshot : nullptr);
     grab_keys();
     complete_transition();
     LWM_LOG_INFO(
@@ -61,22 +60,7 @@ void WindowManager::intern_atoms()
 
 void WindowManager::create_wm_window()
 {
-    wm_window_ = xcb_generate_id(conn_.get());
-    xcb_create_window(
-        conn_.get(),
-        XCB_COPY_FROM_PARENT,
-        wm_window_,
-        conn_.screen()->root,
-        -1,
-        -1,
-        1,
-        1,
-        0,
-        XCB_WINDOW_CLASS_INPUT_ONLY,
-        XCB_COPY_FROM_PARENT,
-        0,
-        nullptr
-    );
+    wm_window_ = input_window(conn_.get(), conn_.screen()->root);
     // The name identifies LWM to lwmctl from the moment it owns the screen.
     xcb_ewmh_set_wm_name(ewmh_.get(), wm_window_, command::identity.size(), command::identity.data());
 }
@@ -149,7 +133,7 @@ void WindowManager::grab_buttons()
 {
     xcb_window_t root = conn_.screen()->root;
     xcb_ungrab_button(conn_.get(), XCB_BUTTON_INDEX_ANY, root, XCB_MOD_MASK_ANY);
-    for (auto const& binding : config().mousebinds)
+    for (auto [modifier, button] : config().mousebinds | std::views::keys)
         for (uint16_t lock : kIgnoredModifierCombinations)
             xcb_grab_button(
                 conn_.get(),
@@ -160,8 +144,8 @@ void WindowManager::grab_buttons()
                 XCB_GRAB_MODE_ASYNC,
                 XCB_NONE,
                 XCB_NONE,
-                binding.button,
-                binding.modifier | lock
+                button,
+                modifier | lock
             );
 }
 
@@ -170,12 +154,12 @@ void WindowManager::grab_keys()
 {
     xcb_window_t root = conn_.screen()->root;
     xcb_ungrab_key(conn_.get(), XCB_GRAB_ANY, root, XCB_MOD_MASK_ANY);
-    for (auto const& [binding, action] : config().keybinds)
+    for (auto [modifier, keysym] : config().keybinds | std::views::keys)
     {
-        auto keycodes = reply(xcb_key_symbols_get_keycode(conn_.keysyms(), binding.keysym));
+        auto keycodes = reply(xcb_key_symbols_get_keycode(conn_.keysyms(), keysym));
         for (auto* keycode = keycodes.get(); keycode && *keycode != XCB_NO_SYMBOL; ++keycode)
             for (uint16_t lock : kIgnoredModifierCombinations)
-                xcb_grab_key(conn_.get(), 1, root, binding.modifier | lock, *keycode, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC);
+                xcb_grab_key(conn_.get(), 1, root, modifier | lock, *keycode, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC);
     }
 }
 
@@ -188,22 +172,31 @@ Topology WindowManager::discover_topology()
 {
     auto* c = conn_.get();
     auto const* screen = conn_.screen();
-    auto root = read_window_geometry(screen->root);
+    auto root_cookie = xcb_get_geometry(c, screen->root);
+    auto monitor_cookie = xcb_randr_get_monitors(c, screen->root, true);
+    auto root = reply(xcb_get_geometry_reply(c, root_cookie, nullptr));
     Topology topology;
     topology.screen = { 0, 0, root ? root->width : screen->width_in_pixels, root ? root->height : screen->height_in_pixels };
-    auto monitors = reply(xcb_randr_get_monitors_reply(c, xcb_randr_get_monitors(c, screen->root, true), nullptr));
-    if (!monitors)
-        LWM_LOG_WARN_LIMIT(std::chrono::seconds(5), "randr: monitors unavailable; using one monitor");
-    for (auto it = xcb_randr_get_monitors_monitors_iterator(monitors.get()); monitors && it.rem; xcb_randr_monitor_info_next(&it))
+    auto monitors = reply(xcb_randr_get_monitors_reply(c, monitor_cookie, nullptr));
+    if (monitors)
     {
-        auto const& monitor = *it.data;
-        auto name = reply(xcb_get_atom_name_reply(c, xcb_get_atom_name(c, monitor.name), nullptr));
-        if (name && monitor.width && monitor.height)
-            topology.outputs.push_back({
-                { xcb_get_atom_name_name(name.get()), static_cast<size_t>(xcb_get_atom_name_name_length(name.get())) },
-                { monitor.x, monitor.y, monitor.width, monitor.height },
-            });
+        // Pipeline the name requests in server order, including cloned outputs.
+        std::vector<std::pair<Geometry, xcb_get_atom_name_cookie_t>> pending;
+        for (auto it = xcb_randr_get_monitors_monitors_iterator(monitors.get()); it.rem; xcb_randr_monitor_info_next(&it))
+        {
+            auto const& m = *it.data;
+            if (m.width && m.height)
+                pending.emplace_back(Geometry{ m.x, m.y, m.width, m.height }, xcb_get_atom_name(c, m.name));
+        }
+        for (auto [geometry, cookie] : pending)
+            if (auto name = reply(xcb_get_atom_name_reply(c, cookie, nullptr)))
+                topology.outputs.push_back({
+                    { xcb_get_atom_name_name(name.get()), static_cast<size_t>(xcb_get_atom_name_name_length(name.get())) },
+                    geometry,
+                });
     }
+    else
+        LWM_LOG_WARN_LIMIT(std::chrono::seconds(5), "randr: monitors unavailable; using one monitor");
     if (topology.outputs.empty())
         topology.outputs.push_back({ "default", topology.screen });
     return topology;
@@ -216,12 +209,12 @@ void WindowManager::refresh_topology() { state_.replace_topology(discover_topolo
 RunResult WindowManager::run()
 {
     LWM_ASSERT_INVARIANTS(state_);
-    int xfd = xcb_get_file_descriptor(conn_.get());
     while (!stop_)
     {
-        defer_queued_events();
-        pollfd fd{ .fd = xfd, .events = POLLIN, .revents = 0 };
-        poll(&fd, 1, deferred_events_.empty() ? -1 : 0);
+        // XCB drains its own queue before blocking on the connection.
+        if (deferred_events_.empty())
+            if (auto event = reply(xcb_wait_for_event(conn_.get())))
+                deferred_events_.push_back(*event);
 
         // Each event completes its own operation; bounded batches keep topology
         // refreshes and connection checks running under X load.
@@ -233,9 +226,7 @@ RunResult WindowManager::run()
                     deferred_events_.push_back(*event);
             if (deferred_events_.empty())
                 break;
-            auto event = deferred_events_.front();
-            deferred_events_.pop_front();
-            dispatch_event(event);
+            dispatch_event();
         }
 
         if (std::exchange(monitors_dirty_, false))
@@ -259,12 +250,7 @@ RunResult WindowManager::run()
     release_pointer();
     xcb_grab_server(conn_.get());
     sync_events();
-    while (!deferred_events_.empty())
-    {
-        auto event = deferred_events_.front();
-        deferred_events_.pop_front();
-        dispatch_event(event);
-    }
+    while (!deferred_events_.empty()) dispatch_event();
     restore_clients();
     if (*stop_ == RunResult::Restart)
         prepare_restart();
@@ -300,11 +286,12 @@ std::vector<xcb_window_t> WindowManager::root_children()
     return { first, first + xcb_query_tree_children_length(tree.get()) };
 }
 
-void WindowManager::dispatch_event(xcb_generic_event_t const& event)
+void WindowManager::dispatch_event()
 {
     // Compress already-read motion up to the first non-motion event; only the
     // latest position matters, and crossings arrive as their own events.
-    auto current = event;
+    auto current = deferred_events_.front();
+    deferred_events_.pop_front();
     while ((current.response_type & ~0x80) == XCB_MOTION_NOTIFY)
     {
         if (deferred_events_.empty())

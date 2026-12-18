@@ -14,17 +14,17 @@ NamedScratchpad const* State::named_scratchpad(std::string_view name) const
     return it == named_scratchpads_.end() ? nullptr : &*it;
 }
 
+NamedScratchpad* State::slot(std::string_view name)
+{
+    return const_cast<NamedScratchpad*>(std::as_const(*this).named_scratchpad(name));
+}
+
 NamedScratchpad const* State::scratchpad_claim(xcb_window_t id) const
 {
     if (id == XCB_NONE)
         return nullptr;
     auto it = std::ranges::find(named_scratchpads_, id, &NamedScratchpad::claimed_window);
     return it == named_scratchpads_.end() ? nullptr : &*it;
-}
-
-NamedScratchpad* State::slot(std::string_view name)
-{
-    return const_cast<NamedScratchpad*>(std::as_const(*this).named_scratchpad(name));
 }
 
 bool State::pooled(xcb_window_t id) const { return std::ranges::find(scratchpad_pool_, id) != scratchpad_pool_.end(); }
@@ -48,12 +48,9 @@ void State::reconcile_scratchpads()
         auto const* existing = named_scratchpad(config.name);
         slots.push_back(existing ? *existing : NamedScratchpad{ config.name });
     }
-    std::vector<xcb_window_t> released;
-    for (auto const& slot : named_scratchpads_)
-        if (slot.claimed_window() != XCB_NONE && std::ranges::find(configs, slot.name, &ScratchpadConfig::name) == configs.end())
-            released.push_back(slot.claimed_window());
-    named_scratchpads_ = std::move(slots);
-    for (auto id : released) iconic(id, false);
+    for (auto const& slot : std::exchange(named_scratchpads_, std::move(slots)))
+        if (slot.claimed_window() != XCB_NONE && !named_scratchpad(slot.name))
+            iconic(slot.claimed_window(), false);
 }
 
 void State::pool_scratchpad(xcb_window_t id)
@@ -120,8 +117,7 @@ void State::scratchpad_pending(std::string_view name, bool pending)
     auto* slot = this->slot(name);
     if (!slot || slot->claimed_window() != XCB_NONE)
         return;
-    mutated();
-    slot->window = pending ? std::nullopt : std::optional<xcb_window_t>{ XCB_NONE };
+    assign(slot->window, pending ? std::nullopt : std::optional<xcb_window_t>{ XCB_NONE });
 }
 
 // The first unclaimed scratchpad whose matcher accepts the client claims it; a
@@ -129,13 +125,12 @@ void State::scratchpad_pending(std::string_view name, bool pending)
 ScratchpadConfig const* State::match_scratchpad(Client const& client) const
 {
     ScratchpadConfig const* empty = nullptr;
-    for (auto const& config : config_.scratchpads)
+    for (auto const& [config, slot] : std::views::zip(config_.scratchpads, named_scratchpads_))
     {
-        auto const* slot = named_scratchpad(config.name);
-        if (!slot || slot->claimed_window() != XCB_NONE
+        if (slot.claimed_window() != XCB_NONE
             || !config.match.matches(client.wm_class, client.wm_class_name, client.name))
             continue;
-        if (slot->pending_launch())
+        if (slot.pending_launch())
             return &config;
         if (!empty)
             empty = &config;

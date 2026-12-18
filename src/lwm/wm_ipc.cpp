@@ -1,4 +1,3 @@
-#include "lwm/core/overloaded.hpp"
 #include "lwm/core/log.hpp"
 #include "lwm/core/xproperty.hpp"
 #include "wm.hpp"
@@ -82,21 +81,21 @@ WorkspaceList workspace_list(State const& state)
         for (size_t w = 0; w < monitor.workspaces.size(); ++w)
         {
             auto const& workspace = monitor.workspaces[w];
-            auto root = workspace.split_ratios.find(SplitAddress{ 0 });
             view.workspaces.push_back({ w,
                                         state.config().workspaces[w],
                                         w == monitor.current_workspace,
                                         layout_strategy_str(workspace.layout_strategy),
-                                        root == workspace.split_ratios.end() ? state.config().layout.default_ratio : root->second });
+                                        workspace.ratio({ 0 }, state.config().layout.default_ratio) });
         }
     }
     return list;
 }
 
-WindowList window_list(State const& state)
+WindowList window_list(State const& state, auto const& clients)
 {
     WindowList list{ state.active_window(), { } };
-    for (auto const* c : state.clients_by_order())
+    list.windows.reserve(clients.size());
+    for (auto const* c : clients)
         list.windows.push_back({ c->id,
                                  c->monitor,
                                  c->workspace,
@@ -118,6 +117,11 @@ ScratchpadList scratchpad_list(State const& state)
     for (auto const& slot : state.named_scratchpads())
         list.named.push_back({ slot.name, slot.claimed_window(), slot.pending_launch() });
     return list;
+}
+
+std::string snapshot_json(State const& state, auto const& clients)
+{
+    return json(StateView{ workspace_list(state), window_list(state, clients), scratchpad_list(state) });
 }
 
 } // namespace
@@ -147,39 +151,31 @@ std::string WindowManager::handle_request(std::string_view text)
     auto request = command::parse_command(text);
     if (!request)
         return "error " + request.error();
-    return std::visit(
-        Overloaded{
-            [&](command::Query query) -> std::string
-            {
-                switch (query)
-                {
-                    case command::Query::Version:
-                        return ok(LWM_VERSION);
-                    case command::Query::WorkspaceList:
-                        return ok(json(workspace_list(state_)));
-                    case command::Query::WindowList:
-                        return ok(json(window_list(state_)));
-                    case command::Query::ScratchpadList:
-                        return ok(json(scratchpad_list(state_)));
-                    case command::Query::State:
-                        return ok(state_json());
-                }
-                return "error unknown query";
-            },
-            [&](Action const& action) -> std::string
-            {
-                auto result = execute(action, "ipc", state_.active_window());
-                return result ? "ok" : "error " + result.error();
-            },
-        },
-        *request
-    );
+    if (auto* action = std::get_if<Action>(&*request))
+    {
+        auto result = execute(*action, "ipc", state_.active_window());
+        return result ? "ok" : "error " + result.error();
+    }
+    switch (std::get<command::Query>(*request))
+    {
+        case command::Query::Version:
+            return ok(LWM_VERSION);
+        case command::Query::WorkspaceList:
+            return ok(json(workspace_list(state_)));
+        case command::Query::WindowList:
+            return ok(json(window_list(state_, state_.clients_by_order())));
+        case command::Query::ScratchpadList:
+            return ok(json(scratchpad_list(state_)));
+        case command::Query::State:
+            return ok(snapshot_json(state_, state_.clients_by_order()));
+    }
+    std::unreachable();
 }
 
 // The exposed state, also published as _LWM_STATE for watchers.
-std::string WindowManager::state_json() const
+std::string WindowManager::state_json(std::span<State::Projected const> clients) const
 {
-    return json(StateView{ workspace_list(state_), window_list(state_), scratchpad_list(state_) });
+    return snapshot_json(state_, clients | std::views::transform(&State::Projected::client));
 }
 
 } // namespace lwm

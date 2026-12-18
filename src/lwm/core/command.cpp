@@ -60,8 +60,9 @@ template <bool Window> std::expected<uint32_t, std::string> integer(std::string_
 // Each declaration binds its typed parser to the request constructor; no
 // intermediate value or runtime extraction is needed.
 template <typename T, auto Parse>
-constexpr CommandSpec takes(std::string_view name, std::string_view help, std::string_view description)
+constexpr CommandSpec takes(std::string_view help, std::string_view description)
 {
+    auto name = help.substr(0, help.rfind(' '));
     return { name, help, description,
              [](std::string_view value, CommandSpec const& spec) -> std::expected<Request, std::string>
              {
@@ -86,12 +87,12 @@ constexpr CommandSpec specs[] = {
     fixed<Query, Query::State>("state", "print one consistent state snapshot"),
     fixed<ReloadConfig>("config reload", "reload the configuration file"),
     fixed<Restart>("restart", "restart the WM"),
-    takes<Restart, text>("exec", "exec PATH", "restart with another binary"),
-    takes<SetLayout, layout>("layout set", "layout set NAME", "select master-stack or monocle"),
-    takes<SetRatio, number>("ratio set", "ratio set VALUE", "set the root split ratio"),
+    takes<Restart, text>("exec PATH", "restart with another binary"),
+    takes<SetLayout, layout>("layout set NAME", "select master-stack or monocle"),
+    takes<SetRatio, number>("ratio set VALUE", "set the root split ratio"),
     fixed<ResetRatios>("ratio reset", "reset workspace split ratios"),
-    takes<AdjustRatio, number>("ratio adjust", "ratio adjust DELTA", "adjust the root split ratio"),
-    takes<SwitchWorkspace, integer<false>>("workspace switch", "workspace switch N", "switch workspace (zero-based)"),
+    takes<AdjustRatio, number>("ratio adjust DELTA", "adjust the root split ratio"),
+    takes<SwitchWorkspace, integer<false>>("workspace switch N", "switch workspace (zero-based)"),
     fixed<CycleWorkspace, 1>("workspace next", "switch to the next workspace"),
     fixed<CycleWorkspace, -1>("workspace prev", "switch to the previous workspace"),
     fixed<ToggleWorkspace>("workspace toggle", "switch back to the previous workspace"),
@@ -100,21 +101,21 @@ constexpr CommandSpec specs[] = {
     fixed<FocusMonitor, -1>("monitor focus prev", "focus the previous monitor"),
     fixed<FocusCycle, true>("window focus next", "focus the next most recent window"),
     fixed<FocusCycle, false>("window focus prev", "focus the previous most recent window"),
-    takes<FocusWindow, integer<true>>("window focus", "window focus ID", "focus an exact window"),
-    takes<NotifyAttention, integer<true>>("window attention", "window attention ID", "mark an exact window urgent"),
+    takes<FocusWindow, integer<true>>("window focus ID", "focus an exact window"),
+    takes<NotifyAttention, integer<true>>("window attention ID", "mark an exact window urgent"),
     fixed<Query, Query::WindowList>("window list", "print normal clients as JSON"),
     fixed<Kill>("window close", "close the active window"),
     fixed<ToggleFullscreen>("window fullscreen", "toggle fullscreen on the active window"),
     fixed<ToggleFloat>("window float", "toggle floating on the active window"),
     fixed<SwapTile, 1>("window swap next", "swap the active tile with the next one"),
     fixed<SwapTile, -1>("window swap prev", "swap the active tile with the previous one"),
-    takes<MoveToWorkspace, integer<false>>("window to-workspace", "window to-workspace N", "move the active window to workspace N"),
+    takes<MoveToWorkspace, integer<false>>("window to-workspace N", "move the active window to workspace N"),
     fixed<MoveToMonitor, 1>("window to-monitor next", "move the active window to the next monitor"),
     fixed<MoveToMonitor, -1>("window to-monitor prev", "move the active window to the previous monitor"),
     fixed<ScratchpadStash>("scratchpad stash", "stash the active window"),
     fixed<ScratchpadCycle>("scratchpad cycle", "cycle the scratchpad pool"),
-    takes<ScratchpadToggle, text>("scratchpad toggle", "scratchpad toggle NAME", "toggle a named scratchpad"),
-    takes<ScratchpadCancelLaunch, text>("scratchpad cancel-launch", "scratchpad cancel-launch NAME", "cancel pending launch state"),
+    takes<ScratchpadToggle, text>("scratchpad toggle NAME", "toggle a named scratchpad"),
+    takes<ScratchpadCancelLaunch, text>("scratchpad cancel-launch NAME", "cancel pending launch state"),
     fixed<Query, Query::ScratchpadList>("scratchpad list", "print scratchpads as JSON"),
 };
 

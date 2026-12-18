@@ -101,10 +101,17 @@ public:
     Client const& require(xcb_window_t id) const;
     Fixture const* find_fixture(xcb_window_t id) const;
     std::vector<Client const*> clients_by_order() const;
-    std::vector<xcb_window_t> registered_windows() const;
     // Established identity wins: saved fixtures keep their role and saved
     // clients stay clients. Only newcomers choose a role from current metadata.
-    static WindowRole role(xcb_window_t id, WindowType type, bool transient, restart::Snapshot const* handoff);
+    struct Admission
+    {
+        Admission(restart::Snapshot const* saved = nullptr);
+        WindowRole role(WindowObservation const& window) const;
+
+        restart::Snapshot const* snapshot;
+        std::unordered_map<xcb_window_t, ClientIntent const*> clients;
+        std::unordered_map<xcb_window_t, FixtureIntent const*> fixtures;
+    };
     // A live map: classify, register, place and focus one window. Docks and
     // desktops become fixtures; popups stay unregistered for the shell to map.
     void admit(WindowObservation const& window);
@@ -112,7 +119,7 @@ public:
     // place newcomers, and choose focus. A pointer selects the initial monitor.
     void adopt(
         std::vector<WindowObservation> const& windows,
-        restart::Snapshot const* handoff,
+        Admission const& admission,
         std::optional<std::pair<int16_t, int16_t>> pointer = std::nullopt
     );
     // The candidate's placement must be valid; tiled clients join their workspace.
@@ -176,6 +183,8 @@ public:
         std::optional<Presentation> presentation;
     };
     std::vector<Projected> project(FullscreenVisibility const& fullscreen) const;
+    // Merge projected clients with fixtures for _NET_CLIENT_LIST.
+    std::vector<xcb_window_t> registered_windows(std::span<Projected const> clients) const;
     Presentation presentation(Client const& client) const;
     // The presented frame, and the normal frame that presentation states derive from.
     Geometry frame(Client const& client) const;
@@ -201,8 +210,13 @@ public:
     void hover(xcb_window_t window, int16_t x, int16_t y);
     // Settle one operation: end a drag whose context changed, then resolve
     // eligibility, recency and user time for the final focus. input_time is the
-    // latest observed input timestamp. Returns whether focus was explicitly requested.
-    bool settle(uint32_t input_time = 0);
+    // latest observed input timestamp. Publication reuses the same visibility.
+    struct Settlement
+    {
+        bool focus_requested;
+        FullscreenVisibility fullscreen;
+    };
+    Settlement settle(uint32_t input_time = 0);
 
     // Placement and mode
     // Moving the active client follows a shown destination or chooses replacement
@@ -356,16 +370,13 @@ private:
     // Mutation bookkeeping
     void mutated();
     Client& edit(xcb_window_t id);
-    Workspace& edit_workspace(size_t monitor, size_t workspace);
-    // Records a field change; an unchanged value is not a mutation.
-    template <typename T> void prefer(xcb_window_t id, std::optional<T> ClientPreferences::* field, T value);
-    template <typename Owner, typename T, typename V> bool assign(xcb_window_t id, T Owner::* field, V&& value)
+    // A field assignment advances the revision only when the value changes.
+    template <typename T, typename V> bool assign(T& field, V&& value)
     {
-        auto& client = clients_.at(id);
-        if (client.*field == value)
+        if (field == value)
             return false;
         mutated();
-        client.*field = std::forward<V>(value);
+        field = std::forward<V>(value);
         return true;
     }
     uint64_t register_window(xcb_window_t id);
@@ -374,25 +385,22 @@ private:
     std::optional<TileSlot> detach(Client const& client);
 
     // Admission, rules and metadata
-    std::optional<Client> classify(WindowObservation const& window, restart::Snapshot const* handoff);
-    // An initial frame is either positioned or awaits the completed parent's presentation.
-    struct CenteredSize
+    std::optional<Client> classify(WindowObservation const& window, Admission const& admission);
+    // A positioned frame, or a size to center once its parent has been placed.
+    struct PlacementGeometry
     {
-        uint16_t width, height;
-        xcb_window_t parent = XCB_NONE;
+        Geometry frame;
+        std::optional<xcb_window_t> anchor; ///< NONE centers on the workarea, nullopt keeps the origin
     };
-    using PlacementGeometry = std::variant<Geometry, CenteredSize>;
     std::optional<PlacementGeometry> prepare_placement(xcb_window_t id, SizeHints const& hints);
     std::optional<PlacementGeometry> size_hint_geometry(xcb_window_t id, SizeHints const& hints, bool initial);
     Geometry resolve_geometry(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> unmanaged_parent) const;
     void finish_placement(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> unmanaged_parent);
-    void apply_rule_state(xcb_window_t id, RuleActions const& rule);
-    PlacementGeometry rule_geometry(xcb_window_t id, RuleActions const& rule, PlacementGeometry placement) const;
+    void apply_rule(xcb_window_t id, PlacementGeometry* placement = nullptr);
     void apply_default_mode(xcb_window_t id);
-    void apply_rule(xcb_window_t id);
     bool match_rule(xcb_window_t id);
     void reapply_rules();
-    void restore_graph(restart::Snapshot const& snapshot, std::span<Client> observed);
+    void restore_graph(restart::Snapshot const& snapshot);
     void reconcile_metadata(xcb_window_t id);
 
     // Configuration and topology
@@ -441,7 +449,7 @@ private:
     };
     std::optional<GapClick> gap_click_; ///< The last gap click, for double clicks
     bool can_drag(xcb_window_t id) const;
-    bool drag_valid() const;
+    bool drag_valid(FullscreenVisibility const& fullscreen) const;
     std::optional<Geometry> drag_preview(Client const& client) const;
 };
 

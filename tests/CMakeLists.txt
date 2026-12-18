@@ -45,6 +45,7 @@ add_executable(lwm_observation_probe
 )
 target_link_libraries(lwm_observation_probe PRIVATE liblwm ${CMAKE_DL_LIBS})
 target_link_options(lwm_observation_probe PRIVATE
+  "LINKER:--export-dynamic-symbol=xcb_randr_get_monitors_reply"
   "LINKER:--export-dynamic-symbol=xcb_get_property"
   "LINKER:--export-dynamic-symbol=xcb_get_property_reply")
 

@@ -25,18 +25,6 @@ std::optional<std::string> text(xcb_connection_t* conn, xcb_get_property_cookie_
 constexpr uint32_t kTitleLimit = 1024;
 constexpr char const* kUntitled = "Unnamed";
 
-struct NameCookies
-{
-    xcb_get_property_cookie_t net, legacy;
-};
-
-std::string name(xcb_connection_t* conn, NameCookies cookies, xcb_atom_t utf8)
-{
-    auto net = text(conn, cookies.net, utf8);
-    auto legacy = text(conn, cookies.legacy, XCB_ATOM_STRING);
-    return net ? *net : legacy.value_or(kUntitled);
-}
-
 // Instance and class are NUL-separated within the value; a malformed value never
 // reads past it, which libxcb-icccm's decoder does for empty or unterminated ones.
 std::pair<std::string, std::string> wm_class(xcb_connection_t* conn, xcb_get_property_cookie_t cookie)
@@ -164,41 +152,42 @@ std::optional<Geometry> parent_anchor(xcb_connection_t* conn, ParentCookies cook
 
 // Attributes gate admission, subscription precedes identity, and identity
 // chooses the remaining reads. Each stage is pipelined across the batch.
-std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t const> windows, bool adopting)
+std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t const> windows, State::Admission const* adoption)
 {
     auto* c = conn_.get();
     auto* e = ewmh_.get();
     struct Properties
     {
         xcb_get_geometry_cookie_t geometry;
-        NameCookies name;
+        xcb_get_property_cookie_t net_name, legacy_name;
         xcb_get_property_cookie_t wm_class, desktop, state, hints, normal_hints, protocols, fullscreen_monitors;
     };
     // Each window carries its own staged requests and observed values.
     struct Pending
     {
         WindowObservation window;
-        bool manageable = false;
-        xcb_get_window_attributes_cookie_t attributes;
         xcb_get_property_cookie_t type, transient;
         std::optional<Properties> properties;
         std::optional<StrutCookies> strut;
         std::optional<ParentCookies> parent;
     };
-    std::vector<Pending> pending(windows.size());
-    for (size_t i = 0; i < windows.size(); ++i)
+    State::Admission live;
+    auto const& admission = adoption ? *adoption : live;
+    std::vector<xcb_get_window_attributes_cookie_t> attributes;
+    attributes.reserve(windows.size());
+    for (auto id : windows) attributes.push_back(xcb_get_window_attributes(c, id));
+
+    std::vector<Pending> pending;
+    pending.reserve(windows.size());
+    for (auto [id, cookie] : std::views::zip(windows, attributes))
     {
-        pending[i].window.id = windows[i];
-        pending[i].attributes = xcb_get_window_attributes(c, windows[i]);
-    }
-    for (auto& reads : pending)
-    {
-        auto& w = reads.window;
-        auto attr = reply(xcb_get_window_attributes_reply(c, reads.attributes, nullptr));
-        if (!attr || attr->override_redirect || (adopting && attr->map_state != XCB_MAP_STATE_VIEWABLE))
+        auto attr = reply(xcb_get_window_attributes_reply(c, cookie, nullptr));
+        if (!attr || attr->override_redirect || (adoption && attr->map_state != XCB_MAP_STATE_VIEWABLE))
             continue;
+        auto& reads = pending.emplace_back();
+        auto& w = reads.window;
+        w.id = id;
         w.mapped = attr->map_state != XCB_MAP_STATE_UNMAPPED;
-        reads.manageable = true;
         uint32_t mask = attr->your_event_mask | kObservedWindowEventMask;
         xcb_change_window_attributes(c, w.id, XCB_CW_EVENT_MASK, &mask);
         reads.type = request_atoms(c, w.id, e->_NET_WM_WINDOW_TYPE);
@@ -206,12 +195,10 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
     }
     for (auto& reads : pending)
     {
-        if (!reads.manageable)
-            continue;
         auto& w = reads.window;
         w.type = ewmh_.window_type(atoms(c, reads.type));
         w.transient_for = window_value(c, reads.transient);
-        auto role = State::role(w.id, w.type, w.transient_for != XCB_NONE, handoff_ ? &*handoff_ : nullptr);
+        auto role = admission.role(w);
         if (role == WindowRole::Dock)
             reads.strut = request_strut(c, e, w.id);
         // An unmanaged parent's geometry is read with the client's properties.
@@ -220,8 +207,8 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
         if (role == WindowRole::Client)
             reads.properties = Properties{
                 xcb_get_geometry(c, w.id),
-                { request(c, w.id, e->_NET_WM_NAME, e->UTF8_STRING, kTitleLimit),
-                  request(c, w.id, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, kTitleLimit) },
+                request(c, w.id, e->_NET_WM_NAME, e->UTF8_STRING, kTitleLimit),
+                request(c, w.id, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, kTitleLimit),
                 xcb_icccm_get_wm_class(c, w.id),
                 request(c, w.id, e->_NET_WM_DESKTOP, XCB_ATOM_CARDINAL, 1),
                 request_atoms(c, w.id, e->_NET_WM_STATE),
@@ -240,7 +227,9 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
             continue;
         auto const& cookie = *reads.properties;
         w.geometry = geometry(c, cookie.geometry);
-        w.name = name(c, cookie.name, e->UTF8_STRING);
+        auto net = text(c, cookie.net_name, e->UTF8_STRING);
+        auto legacy = text(c, cookie.legacy_name, XCB_ATOM_STRING);
+        w.name = net ? std::move(*net) : std::move(legacy).value_or(kUntitled);
         std::tie(w.wm_class_name, w.wm_class) = wm_class(c, cookie.wm_class);
         w.desktop = scalar(c, cookie.desktop, XCB_ATOM_CARDINAL);
         w.states = ewmh_.states(atoms(c, cookie.state));
@@ -255,11 +244,7 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
         if (reads.parent)
             w.unmanaged_parent = parent_anchor(c, *reads.parent);
     }
-    std::vector<WindowObservation> result;
-    for (auto& reads : pending)
-        if (reads.manageable)
-            result.push_back(std::move(reads.window));
-    return result;
+    return std::ranges::to<std::vector>(pending | std::views::transform(&Pending::window) | std::views::as_rvalue);
 }
 
 // Property updates read only the changed property, with the admission decoders.
@@ -311,7 +296,7 @@ void WindowManager::handle_property_notify(xcb_property_notify_event_t const& ev
         if (auto& output = outputs_[window]; output.urgent != observed.urgent)
         {
             output.urgent = observed.urgent;
-            republish_properties_ = true;
+            owed_.republish = true;
         }
     }
     else if (atom == e->WM_PROTOCOLS)
@@ -338,11 +323,6 @@ uint32_t WindowManager::read_user_time(xcb_window_t window) const
     if (time_window != XCB_NONE)
         own = scalar(c, request(c, time_window, e->_NET_WM_USER_TIME, XCB_ATOM_CARDINAL, 1), XCB_ATOM_CARDINAL);
     return own.value_or(0);
-}
-
-std::optional<Geometry> WindowManager::read_window_geometry(xcb_window_t window) const
-{
-    return geometry(conn_.get(), xcb_get_geometry(conn_.get(), window));
 }
 
 } // namespace lwm

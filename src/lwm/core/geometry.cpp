@@ -2,6 +2,7 @@
 #include "floating.hpp"
 #include <algorithm>
 #include <cassert>
+#include <inplace_vector>
 
 namespace lwm {
 
@@ -9,23 +10,16 @@ namespace lwm {
 template <typename Eligible>
 std::vector<xcb_window_t> State::workspace_tiles(size_t monitor, size_t workspace, Eligible eligible) const
 {
-    auto const& output = monitors_[monitor];
+    auto const& workspaces = monitors_[monitor].workspaces;
     std::vector<xcb_window_t> windows;
-    auto collect = [&](size_t index)
-    {
-        for (auto window : output.workspaces[index].windows)
-        {
-            auto const& client = require(window);
-            if (index != workspace && !client.sticky)
-                continue;
-            if (eligible(client))
-                windows.push_back(window);
-        }
-    };
-    collect(workspace);
-    for (size_t index = 0; index < output.workspaces.size(); ++index)
-        if (index != workspace)
-            collect(index);
+    for (auto id : workspaces[workspace].windows)
+        if (eligible(require(id)))
+            windows.push_back(id);
+    for (auto const& other : workspaces)
+        if (&other != &workspaces[workspace])
+            for (auto id : other.windows)
+                if (auto const& client = require(id); client.sticky && eligible(client))
+                    windows.push_back(id);
     return windows;
 }
 
@@ -103,7 +97,8 @@ Geometry State::normal_geometry(Client const& client) const
     auto const& monitor = monitors_[client.monitor];
     size_t workspace = monitor.current_workspace;
     auto windows = tiled_participants(client.monitor, fullscreen_visibility());
-    if (std::ranges::find(windows, client.id) == windows.end())
+    auto position = std::ranges::find(windows, client.id);
+    if (position == windows.end())
     {
         // Off-workspace, iconic and fullscreen tiles still have a well-defined normal
         // rectangle: the slot they would occupy when revealed in their workspace
@@ -112,8 +107,8 @@ Geometry State::normal_geometry(Client const& client) const
         windows = workspace_tiles(
             client.monitor, workspace, [&](Client const& tile) { return !tile.iconic || tile.id == client.id; }
         );
+        position = std::ranges::find(windows, client.id);
     }
-    auto position = std::ranges::find(windows, client.id);
     assert(position != windows.end());
     auto slots = layout().arrange(windows.size(), working_area(monitor), monitor.workspaces[workspace]);
     return slots[static_cast<size_t>(position - windows.begin())];
@@ -122,7 +117,7 @@ Geometry State::normal_geometry(Client const& client) const
 // _NET_WM_FULLSCREEN_MONITORS spans the bounds of its existing edge heads.
 Geometry State::fullscreen_geometry(Client const& client) const
 {
-    std::vector<Geometry> edges;
+    std::inplace_vector<Geometry, 4> edges;
     if (auto const& spec = client.fullscreen_monitors)
         for (auto index : { spec->top, spec->bottom, spec->left, spec->right })
             if (index < heads_.size())

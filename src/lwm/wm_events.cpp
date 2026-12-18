@@ -113,8 +113,7 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
                         && reinterpret_cast<xcb_unmap_notify_event_t const&>(queued).window == window;
                 });
             }
-            if (auto geometry = state_.withdraw(window))
-                restore_withdrawn(window, *geometry);
+            unmanage(window, true);
             break;
         }
         // Only the server reports destruction and reparenting; any client can send
@@ -122,12 +121,12 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
         // the root would not see its destruction.
         case XCB_DESTROY_NOTIFY:
             if (!synthetic)
-                state_.erase(reinterpret_cast<xcb_destroy_notify_event_t const&>(event).window);
+                unmanage(reinterpret_cast<xcb_destroy_notify_event_t const&>(event).window, false);
             break;
         case XCB_REPARENT_NOTIFY:
             if (auto const& reparent = reinterpret_cast<xcb_reparent_notify_event_t const&>(event);
                 !synthetic && reparent.parent != conn_.screen()->root)
-                state_.erase(reparent.window);
+                unmanage(reparent.window, false);
             break;
         case XCB_ENTER_NOTIFY:
             handle_enter_notify(reinterpret_cast<xcb_enter_notify_event_t const&>(event));
@@ -183,7 +182,7 @@ void WindowManager::handle_map_request(xcb_map_request_event_t const& e)
     if (state_.find(e.window) || state_.find_fixture(e.window))
         return;
     xcb_window_t window = e.window;
-    auto observed = observe({ &window, 1 }, false);
+    auto observed = observe({ &window, 1 });
     if (observed.empty())
         return;
     state_.admit(observed.front());
@@ -305,52 +304,67 @@ void WindowManager::handle_key_press(xcb_key_press_event_t const& e)
 
 // Client messages
 
+void WindowManager::answer_property(xcb_window_t window, xcb_atom_t property)
+{
+    properties_.erase({ window, property });
+    owed_.republish = true;
+}
+
 void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
 {
     auto* ewmh = ewmh_.get();
     auto const* client = state_.find(e.window);
+    auto const& data = e.data.data32;
     if (e.type == atoms_.lwm_command && e.window == wm_window_)
-        handle_command(e.data.data32[0]);
+        handle_command(data[0]);
     // Only managed windows can be closed; LWM's own windows are never targets.
     else if (e.type == ewmh->_NET_CLOSE_WINDOW && (client || state_.find_fixture(e.window)))
         close_window(e.window);
     else if (e.type == ewmh->_NET_WM_FULLSCREEN_MONITORS && client)
     {
-        property_replies_.emplace(e.window, e.type);
-        configure_replies_.insert(e.window);
+        answer_property(e.window, e.type);
+        owed_.configure = e.window;
         state_.fullscreen_monitors(
             e.window,
-            FullscreenMonitors{ e.data.data32[0], e.data.data32[1], e.data.data32[2], e.data.data32[3] }
+            FullscreenMonitors{ data[0], data[1], data[2], data[3] }
         );
     }
-    else if (e.type == ewmh->_NET_WM_STATE)
-        handle_wm_state_change(e);
+    else if (e.type == ewmh->_NET_WM_STATE && client && data[0] <= XCB_EWMH_WM_STATE_TOGGLE)
+    {
+        answer_property(e.window, e.type);
+        state_.request_states(e.window, static_cast<StateChange>(data[0]), ewmh_.states({ data + 1, 2 }));
+    }
     // WM_CHANGE_STATE is answered with the WM_STATE State decides.
     else if (e.type == atoms_.wm_change_state && (client || state_.find_fixture(e.window)))
-        property_replies_.emplace(e.window, atoms_.wm_state);
+        answer_property(e.window, atoms_.wm_state);
     else if (e.type == ewmh->_NET_CURRENT_DESKTOP)
     {
-        LWM_LOG_DEBUG("_NET_CURRENT_DESKTOP request: desktop={}", e.data.data32[0]);
-        state_.switch_desktop(e.data.data32[0]);
+        LWM_LOG_DEBUG("_NET_CURRENT_DESKTOP request: desktop={}", data[0]);
+        state_.switch_desktop(data[0]);
     }
     else if (e.type == ewmh->_NET_ACTIVE_WINDOW)
     {
-        LWM_LOG_DEBUG("_NET_ACTIVE_WINDOW request: window={:#x} source={}", e.window, e.data.data32[0]);
-        bool application = e.data.data32[0] == XCB_EWMH_CLIENT_SOURCE_TYPE_NORMAL;
+        LWM_LOG_DEBUG("_NET_ACTIVE_WINDOW request: window={:#x} source={}", e.window, data[0]);
+        bool application = data[0] == XCB_EWMH_CLIENT_SOURCE_TYPE_NORMAL;
         // The active client's user time is read only when State would compare it.
         bool competes = state_.activation_competes(e.window, application);
         auto active_time = competes ? read_user_time(state_.active_window()) : 0;
-        state_.request_activation(e.window, application, e.data.data32[1], active_time);
+        state_.request_activation(e.window, application, data[1], active_time);
     }
     else if (e.type == ewmh->_NET_WM_DESKTOP)
     {
-        LWM_LOG_DEBUG("_NET_WM_DESKTOP request: window={:#x} desktop={}", e.window, e.data.data32[0]);
-        state_.request_desktop(e.window, e.data.data32[0]);
+        LWM_LOG_DEBUG("_NET_WM_DESKTOP request: window={:#x} desktop={}", e.window, data[0]);
+        state_.request_desktop(e.window, data[0]);
     }
     else if (e.type == ewmh->_NET_REQUEST_FRAME_EXTENTS)
         xcb_ewmh_set_frame_extents(ewmh_.get(), e.window, 0, 0, 0, 0);
-    else if (e.type == ewmh->_NET_MOVERESIZE_WINDOW)
-        handle_moveresize_window(e);
+    else if (e.type == ewmh->_NET_MOVERESIZE_WINDOW && client)
+    {
+        // ConfigureWindow's geometry bits, eight bits higher.
+        owed_.configure = e.window;
+        auto request = geometry_request(data[0] >> 8, static_cast<int32_t>(data[1]), static_cast<int32_t>(data[2]), data[3], data[4]);
+        state_.moveresize_request(e.window, request);
+    }
     else if (e.type == ewmh->_NET_WM_MOVERESIZE)
         handle_wm_moveresize(e);
     else if (e.type == ewmh->_NET_RESTACK_WINDOW)
@@ -361,7 +375,7 @@ void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
 // requested, after which LWM reasserts managed ordering.
 void WindowManager::handle_restack_message(xcb_client_message_event_t const& e)
 {
-    restack_requested_ = true;
+    owed_.restack = true;
     if (state_.find(e.window))
         return;
     xcb_configure_window_value_list_t values{ };
@@ -369,27 +383,6 @@ void WindowManager::handle_restack_message(xcb_client_message_event_t const& e)
     values.stack_mode = e.data.data32[2];
     uint16_t mask = XCB_CONFIG_WINDOW_STACK_MODE | (values.sibling != XCB_NONE ? XCB_CONFIG_WINDOW_SIBLING : 0);
     xcb_configure_window_aux(conn_.get(), e.window, mask, &values);
-}
-
-void WindowManager::handle_wm_state_change(xcb_client_message_event_t const& e)
-{
-    if (e.data.data32[0] > XCB_EWMH_WM_STATE_TOGGLE)
-        return;
-    xcb_atom_t const atoms[] = { e.data.data32[1], e.data.data32[2] };
-    if (state_.find(e.window))
-        property_replies_.emplace(e.window, ewmh_.get()->_NET_WM_STATE);
-    state_.request_states(e.window, static_cast<StateChange>(e.data.data32[0]), ewmh_.states(atoms));
-}
-
-void WindowManager::handle_moveresize_window(xcb_client_message_event_t const& e)
-{
-    auto const* d = e.data.data32;
-    // The message flags are ConfigureWindow's geometry bits, eight bits higher.
-    auto request = geometry_request(d[0] >> 8, static_cast<int32_t>(d[1]), static_cast<int32_t>(d[2]), d[3], d[4]);
-    // Like a ConfigureRequest, a processed request gets one acknowledgement.
-    if (state_.find(e.window))
-        configure_replies_.insert(e.window);
-    state_.moveresize_request(e.window, request);
 }
 
 void WindowManager::handle_wm_moveresize(xcb_client_message_event_t const& e)
@@ -420,7 +413,7 @@ void WindowManager::handle_configure_request(xcb_configure_request_event_t const
     if (state_.find(e.window))
     {
         // Every processed request of a managed client gets one acknowledgement.
-        configure_replies_.insert(e.window);
+        owed_.configure = e.window;
         state_.configure_request(e.window, geometry_request(e.value_mask, e.x, e.y, e.width, e.height));
         return;
     }
@@ -429,7 +422,7 @@ void WindowManager::handle_configure_request(xcb_configure_request_event_t const
     xcb_configure_window_value_list_t values{ e.x, e.y, e.width, e.height, e.border_width, e.sibling, e.stack_mode };
     xcb_configure_window_aux(conn_.get(), e.window, e.value_mask, &values);
     if (e.value_mask & XCB_CONFIG_WINDOW_STACK_MODE)
-        restack_requested_ = true;
+        owed_.restack = true;
 }
 
 } // namespace lwm

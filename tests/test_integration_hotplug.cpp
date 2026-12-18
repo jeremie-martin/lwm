@@ -31,6 +31,26 @@ struct RestoreOutputs
     }
 };
 }
+TEST_CASE("Integration: missing RandR monitor replies fall back to the root", "[integration][hotplug]")
+{
+    auto& server = X11TestEnvironment::instance();
+    if (!server.available())
+        SKIP("X11 unavailable");
+    X11Connection conn;
+    REQUIRE(conn.ok());
+    LwmProcess wm(server.display(), "[appearance]\npadding = 0\nborder_width = 0\n", {}, -1,
+                  LWM_OBSERVATION_PROBE_PATH, { { "LWM_TEST_MISSING_MONITORS", "1" } });
+    REQUIRE(wait_for_wm_ready(conn, timeout));
+    auto monitors = ipc_json("workspace list")["monitors"];
+    REQUIRE(monitors.size() == 1);
+    CHECK(monitors[0]["name"] == "default");
+    auto window = create_window(conn, 10, 10, 80, 60);
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window, timeout));
+    CHECK(require_window_geometry(conn, window) == require_window_geometry(conn, conn.root()));
+    destroy_window(conn, window);
+}
+
 // Runs on any server: a monitor is whatever RandR reports, not an output.
 TEST_CASE("Integration: monitors defined with xrandr --setmonitor split one output", "[integration][hotplug]")
 {

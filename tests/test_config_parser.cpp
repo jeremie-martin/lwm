@@ -205,10 +205,9 @@ names = ["a", "b"]
 )");
     REQUIRE(loaded);
     auto bound = [&](uint8_t button) {
-        auto it = std::ranges::find(loaded->mousebinds, button, &MousebindConfig::button);
+        auto it = loaded->mousebinds.find({ XCB_MOD_MASK_4, button });
         REQUIRE(it != loaded->mousebinds.end());
-        CHECK(it->modifier == XCB_MOD_MASK_4);
-        return it->action;
+        return it->second;
     };
     CHECK(bound(1) == std::variant<MouseGrip, Action>{ MouseGrip::Move });
     CHECK(bound(3) == std::variant<MouseGrip, Action>{ MouseGrip::Resize });

@@ -50,13 +50,8 @@ constexpr uint16_t binding_modifiers(uint16_t state)
                     | XCB_MOD_MASK_3 | XCB_MOD_MASK_4 | XCB_MOD_MASK_5);
 }
 
-struct KeyBinding
-{
-    uint16_t modifier;
-    xcb_keysym_t keysym;
-
-    auto operator<=>(KeyBinding const&) const = default;
-};
+using KeyBinding = std::pair<uint16_t, xcb_keysym_t>; ///< Modifiers and keysym
+using ButtonBinding = std::pair<uint16_t, uint8_t>;   ///< Modifiers and button number
 
 // Mouse bindings grip the window under the pointer, or run an action after
 // focusing that window.
@@ -65,12 +60,7 @@ enum class MouseGrip
     Move,
     Resize
 };
-struct MousebindConfig
-{
-    uint16_t modifier = 0;
-    uint8_t button = 0;
-    std::variant<MouseGrip, Action> action = MouseGrip::Move;
-};
+using MouseAction = std::variant<MouseGrip, Action>;
 
 struct AppearanceConfig
 {
@@ -114,7 +104,7 @@ struct Config
     FocusConfig focus;
     std::vector<std::string> workspaces = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" }; ///< Names; the count
     std::map<KeyBinding, Action> keybinds;
-    std::vector<MousebindConfig> mousebinds;
+    std::map<ButtonBinding, MouseAction> mousebinds;
     std::vector<WindowRuleConfig> rules;
     std::vector<ScratchpadConfig> scratchpads;
 };

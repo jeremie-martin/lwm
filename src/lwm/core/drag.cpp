@@ -22,15 +22,13 @@ State::Press State::press(xcb_window_t window, int16_t x, int16_t y, uint8_t but
     if (drag_ || (client && !visible(*client)))
         return { true };
     modifiers = binding_modifiers(modifiers);
-    auto binding = std::ranges::find_if(
-        config_.mousebinds, [&](auto const& bind) { return bind.button == button && bind.modifier == modifiers; }
-    );
+    auto binding = config_.mousebinds.find({ modifiers, button });
     if (binding != config_.mousebinds.end())
     {
         // Commands target the clicked client, so one that refuses focus runs nothing,
         // and over no client a command that needs a window finds none, rather than
         // letting the command reach another window.
-        if (auto const* action = std::get_if<Action>(&binding->action))
+        if (auto const* action = std::get_if<Action>(&binding->second))
         {
             if (client && window != active_window_)
                 focus(window);
@@ -38,20 +36,18 @@ State::Press State::press(xcb_window_t window, int16_t x, int16_t y, uint8_t but
                 return { true };
             return { true, std::nullopt, *action, client ? window : xcb_window_t{ XCB_NONE } };
         }
-        auto grip = [&](Edge edges) -> Press
-        {
-            if (!can_drag(window))
-                return { true };
-            return { true, Grip{ window, edges } };
-        };
         // Tiled and root clicks prefer a split; otherwise resize a floating
         // window or convert a tile once the pointer is held.
-        bool resize = std::get<MouseGrip>(binding->action) == MouseGrip::Resize;
+        bool resize = std::get<MouseGrip>(binding->second) == MouseGrip::Resize;
         if (resize && (!client || client->tiled()))
             if (auto hit = split_at(x, y))
                 return { true, *hit };
         if (client)
-            return grip(resize ? Edge::Right | Edge::Bottom : Edge::None);
+        {
+            if (client->fullscreen())
+                return { true };
+            return { true, Grip{ window, resize ? Edge::Right | Edge::Bottom : Edge::None } };
+        }
     }
     // Ordinary clicks focus the client and still reach it.
     if (client)
@@ -103,14 +99,16 @@ void State::begin_drag(Interaction const& interaction, int16_t x, int16_t y, uin
             return;
         focus(id);
         auto const& client = require(id);
-        auto displayed = frame(client);
+        // A tile can remember maximize. Capture its displayed slot before
+        // conversion, even if it also has an older floating rectangle.
+        auto displayed = client.maximized_horz || client.maximized_vert
+            ? std::optional{ frame(client) } : std::nullopt;
         // A tiled resize away from a split becomes a floating resize.
         if (client.tiled() && edges != floating::ResizeEdge::None)
             floating(id, true);
-        if (presents_maximized(client))
+        if (displayed && !client.tiled())
         {
-            // Exiting maximize starts from the rectangle displayed before the drag.
-            geometry(id, displayed);
+            geometry(id, *displayed);
             maximize(id, false, false);
         }
         WindowDrag drag{ id, client.tiled(), client.monitor, client.workspace, normal_geometry(client), edges };
@@ -176,12 +174,12 @@ void State::drag_to(int16_t x, int16_t y)
     ratio(resize.monitor, split.address, split.ratio + static_cast<double>(delta) / split.available_extent);
 }
 
-bool State::drag_valid() const
+bool State::drag_valid(FullscreenVisibility const& fullscreen) const
 {
     if (auto const* window = std::get_if<WindowDrag>(&drag_->operation))
     {
         auto const* client = find(window->window);
-        return client && client->tiled() == window->tiled && visible(*client) && !client->fullscreen()
+        return client && client->tiled() == window->tiled && visible(*client, fullscreen) && !client->fullscreen()
             && !presents_maximized(*client) && client->monitor == window->monitor && client->workspace == window->workspace;
     }
     auto const& split = std::get<SplitDrag>(drag_->operation);
@@ -190,7 +188,7 @@ bool State::drag_valid() const
     auto const& monitor = monitors_[split.monitor];
     return monitor.current_workspace == split.workspace && working_area(monitor) == split.area
         && monitor.current().layout_strategy == split.strategy
-        && tiled_participants(split.monitor, fullscreen_visibility()) == split.participants;
+        && tiled_participants(split.monitor, fullscreen) == split.participants;
 }
 
 void State::end_drag(bool commit)

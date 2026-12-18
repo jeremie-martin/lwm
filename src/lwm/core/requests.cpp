@@ -92,7 +92,7 @@ void State::request_desktop(xcb_window_t id, uint32_t desktop)
     {
         sticky(id, false);
         relocate(id, placement->first, placement->second, RelocationGeometry::Center).value();
-        assign(id, &Client::desktop_pinned, true);
+        assign(clients_.at(id).desktop_pinned, true);
     }
 }
 

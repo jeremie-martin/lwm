@@ -56,6 +56,14 @@ xcb_configure_window(xcb_connection_t* connection, xcb_window_t window, uint16_t
         COUNT(1);
     return real(connection, window, mask, values);
 }
+xcb_void_cookie_t xcb_configure_window_aux(xcb_connection_t* connection, xcb_window_t window, uint16_t mask,
+                                           const xcb_configure_window_value_list_t* values)
+{
+    REAL(xcb_configure_window_aux);
+    if (mask & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT))
+        COUNT(1);
+    return real(connection, window, mask, values);
+}
 xcb_get_input_focus_cookie_t xcb_get_input_focus(xcb_connection_t* connection)
 {
     REAL(xcb_get_input_focus);

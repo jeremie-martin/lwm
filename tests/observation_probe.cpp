@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <xcb/xcb.h>
+#include <xcb/randr.h>
 
 namespace {
 unsigned sequence = 0;
@@ -17,7 +18,7 @@ extern "C" xcb_get_property_cookie_t xcb_get_property(
 {
     static auto real = reinterpret_cast<decltype(&xcb_get_property)>(dlsym(RTLD_NEXT, "xcb_get_property"));
     auto cookie = real(connection, remove, window, property, type, offset, length);
-    if (!injected && window == setting("LWM_TEST_WINDOW") && property == setting("LWM_TEST_PROPERTY"))
+    if (!injected && std::getenv("LWM_TEST_WINDOW") && window == setting("LWM_TEST_WINDOW") && property == setting("LWM_TEST_PROPERTY"))
         sequence = cookie.sequence;
     return cookie;
 }
@@ -39,4 +40,17 @@ extern "C" xcb_get_property_reply_t* xcb_get_property_reply(
         xcb_disconnect(writer);
     }
     return reply;
+}
+
+// Consume the server's real reply so the connection stays usable on failure.
+extern "C" xcb_randr_get_monitors_reply_t* xcb_randr_get_monitors_reply(
+    xcb_connection_t* connection, xcb_randr_get_monitors_cookie_t cookie, xcb_generic_error_t** error
+)
+{
+    static auto real = reinterpret_cast<decltype(&xcb_randr_get_monitors_reply)>(dlsym(RTLD_NEXT, "xcb_randr_get_monitors_reply"));
+    auto* response = real(connection, cookie, error);
+    if (!std::getenv("LWM_TEST_MISSING_MONITORS"))
+        return response;
+    std::free(response);
+    return nullptr;
 }

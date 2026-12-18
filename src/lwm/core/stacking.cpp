@@ -60,7 +60,7 @@ std::vector<xcb_window_t> compute_order(State const& state, State::FullscreenVis
     }
     auto key = [active](Entry const& value)
     { return std::tuple{ value.visible, value.tier, value.floating, value.id == active, value.order, value.id }; };
-    std::sort(ranked.begin(), ranked.end(), [&](auto const& a, auto const& b) { return key(a) < key(b); });
+    std::ranges::sort(ranked, {}, key);
     if (!has_transients)
     {
         for (auto const& value : ranked) result.push_back(value.id);
@@ -142,29 +142,21 @@ plan_moves(std::span<xcb_window_t const> server_order, std::span<xcb_window_t co
     std::unordered_map<xcb_window_t, size_t> positions;
     positions.reserve(server_order.size());
     for (size_t i = 0; i < server_order.size(); ++i) positions.emplace(server_order[i], i);
-    std::vector<xcb_window_t> windows;
+    // A client may have disappeared since policy was computed. Server
+    // positions identify the survivors and also serve as their sorting keys.
     std::vector<size_t> ranks;
+    ranks.reserve(desired_order.size());
     for (auto window : desired_order)
-    {
-        auto found = positions.find(window);
-        // A client may have been destroyed since the policy was computed.
-        if (found == positions.end())
-            continue;
-        windows.push_back(window);
-        ranks.push_back(found->second);
-    }
-    if (std::is_sorted(ranks.begin(), ranks.end()))
+        if (auto found = positions.find(window); found != positions.end())
+            ranks.push_back(found->second);
+    if (std::ranges::is_sorted(ranks))
         return { };
-    size_t none = windows.size();
-    std::vector<size_t> tails, previous(windows.size(), none);
-    for (size_t i = 0; i < windows.size(); ++i)
+
+    // tails[n] indexes the smallest final rank for a subsequence of length n+1.
+    std::vector<size_t> tails, previous(ranks.size());
+    for (size_t i = 0; i < ranks.size(); ++i)
     {
-        auto tail = std::lower_bound(
-            tails.begin(),
-            tails.end(),
-            ranks[i],
-            [&](size_t index, size_t rank) { return ranks[index] < rank; }
-        );
+        auto tail = std::ranges::lower_bound(tails, ranks[i], {}, [&](size_t index) { return ranks[index]; });
         if (tail != tails.begin())
             previous[i] = *(tail - 1);
         if (tail == tails.end())
@@ -172,20 +164,20 @@ plan_moves(std::span<xcb_window_t const> server_order, std::span<xcb_window_t co
         else
             *tail = i;
     }
-    std::vector<bool> keep(windows.size());
-    size_t anchor = tails.back();
-    for (size_t i = anchor; i != none; i = previous[i])
-    {
-        keep[i] = true;
-        anchor = i;
-    }
+    // Reconstruct the retained indices in place, then move only the gaps.
+    for (size_t i = tails.size() - 1; i > 0; --i) tails[i - 1] = previous[tails[i]];
+    auto window = [&](size_t i) { return server_order[ranks[i]]; };
     std::vector<StackMove> moves;
-    moves.reserve(windows.size() - tails.size());
-    for (size_t i = 0; i < windows.size(); ++i)
-        if (!keep[i])
-            moves.push_back(
-                { windows[i], i ? windows[i - 1] : windows[anchor], i ? XCB_STACK_MODE_ABOVE : XCB_STACK_MODE_BELOW }
-            );
+    moves.reserve(ranks.size() - tails.size());
+    auto keep = tails.begin();
+    for (size_t i = 0; i < ranks.size(); ++i)
+        if (keep != tails.end() && *keep == i)
+            ++keep;
+        else
+        {
+            auto sibling = window(i ? i - 1 : tails.front());
+            moves.push_back({ window(i), sibling, i ? XCB_STACK_MODE_ABOVE : XCB_STACK_MODE_BELOW });
+        }
     return moves;
 }
 

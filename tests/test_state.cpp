@@ -373,7 +373,7 @@ TEST_CASE("Fullscreen assignments preserve history while requests renew it", "[s
     state.fullscreen(1, true);
     CHECK(claims() == before);
     CHECK(state.revision() == revision);
-    CHECK_FALSE(state.settle());
+    CHECK_FALSE(state.settle().focus_requested);
 
     state.request_fullscreen(1);
     CHECK(claims().first > claims().second);
@@ -394,7 +394,7 @@ TEST_CASE("Fullscreen assignments preserve history while requests renew it", "[s
     revision = state.revision();
     state.fullscreen(1, false);
     CHECK(state.revision() == revision);
-    CHECK_FALSE(state.settle());
+    CHECK_FALSE(state.settle().focus_requested);
     state.fullscreen(1, true);
     CHECK(state.fullscreen_owners().at(0) == 1);
 }
@@ -790,8 +790,8 @@ TEST_CASE("Button presses choose bindings before click focus and split gestures"
     test::focus(state, 2);
     uint16_t const super = XCB_MOD_MASK_4;
     test::configure(state, [&](Config& config) {
-        config.mousebinds = { { super, 1, MouseGrip::Move }, { super, 3, MouseGrip::Resize },
-                              { super, 2, Action{ action::ToggleFloat{ } } } };
+        config.mousebinds = { { { super, 1 }, MouseGrip::Move }, { { super, 3 }, MouseGrip::Resize },
+                              { { super, 2 }, Action{ action::ToggleFloat{ } } } };
     });
     auto split = [](State::Press const& press)
     { return press.interaction && std::holds_alternative<State::SplitHit>(*press.interaction); };

@@ -11,18 +11,6 @@ namespace lwm::restart {
 
 using Wire = rfl::Processors<rfl::NoExtraFields, rfl::NoOptionals, rfl::AddTagsToVariants>;
 
-ClientIntent const* Snapshot::find(xcb_window_t window) const
-{
-    auto record = std::ranges::find(clients, window, &ClientIntent::id);
-    return record == clients.end() ? nullptr : &*record;
-}
-
-FixtureIntent const* Snapshot::find_fixture(xcb_window_t window) const
-{
-    auto fixture = std::ranges::find(fixtures, window, &FixtureIntent::id);
-    return fixture == fixtures.end() ? nullptr : &*fixture;
-}
-
 std::string encode(Snapshot const& snapshot)
 {
     return rfl::json::write<Wire>(snapshot, YYJSON_WRITE_ALLOW_INVALID_UNICODE);

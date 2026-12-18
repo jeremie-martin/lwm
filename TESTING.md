@@ -77,7 +77,8 @@ restart tests with `[restart]` wherever they live.
 
 `lwm_observation_probe` links the real WM and interposes XCB property delivery.
 It writes through a separate X connection after the first read but before its reply
-is delivered, testing admission subscription order without sleeps or production hooks.
+is delivered, testing admission subscription order without sleeps or production hooks. It can also
+withhold the RandR monitor reply to exercise the root-geometry fallback.
 The fixture covers both live and cold admission.
 
 Use `TestFd` and the bounded process helpers for cleanup on assertion

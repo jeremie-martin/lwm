@@ -9,7 +9,6 @@
 #include <expected>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -84,17 +83,18 @@ private:
     std::map<std::pair<xcb_window_t, xcb_atom_t>, Published> properties_;
     std::string config_path_;
     xcb_window_t wm_window_ = XCB_NONE; ///< Owns WM_S0, the EWMH supporting check and IPC
-    std::optional<restart::Snapshot> handoff_; ///< Predecessor state, consumed during startup adoption
 
-    // Obligations of the current operation that are not projections of state.
-    std::set<xcb_window_t> configure_replies_;
-    // Properties a client request concerned. Each is rewritten even when State
-    // refused the request or nothing changed: clients such as Wine wait for it.
-    std::set<std::pair<xcb_window_t, xcb_atom_t>> property_replies_;
-    bool restack_requested_ = false;
+    // Each event completes before the next dispatch. One request can require
+    // both a property and a geometry answer even if State refused it.
+    struct Obligations
+    {
+        xcb_window_t configure = XCB_NONE;
+        xcb_window_t withdrawn = XCB_NONE;
+        bool restack = false;
+        bool republish = false;
+    };
+    Obligations owed_;
     bool monitors_dirty_ = false;
-    // Republish the urgency hint a client rewrote. State changes are tracked by revision.
-    bool republish_properties_ = false;
     uint64_t published_revision_ = UINT64_MAX;
 
     // Events read during synchronous requests, dispatched in order by the event loop.
@@ -124,7 +124,7 @@ private:
     void defer_queued_events();
     void sync_events();
     std::vector<xcb_window_t> root_children();
-    void dispatch_event(xcb_generic_event_t const& event);
+    void dispatch_event();
     std::expected<void, std::string> reload_config(std::string_view source);
     bool launch_program(std::vector<std::string> const& command, std::string_view source);
     void close_window(xcb_window_t window);
@@ -134,20 +134,19 @@ private:
     // wm_observe.cpp: X reads. Requests are pipelined; decoders are shared by
     // batch admission and single-property updates.
     // Adoption requires viewability.
-    std::vector<WindowObservation> observe(std::span<xcb_window_t const> windows, bool adopting);
+    std::vector<WindowObservation> observe(std::span<xcb_window_t const> windows, State::Admission const* adoption = nullptr);
     std::vector<xcb_atom_t> read_protocols(xcb_window_t window) const;
     uint32_t read_user_time(xcb_window_t window) const;
-    std::optional<Geometry> read_window_geometry(xcb_window_t window) const;
     void handle_property_notify(xcb_property_notify_event_t const& event);
 
     // wm_manage.cpp: admission adapters
-    void scan_existing_windows(bool restarted);
+    void scan_existing_windows(bool restarted, State::Admission const& admission);
     void manage(WindowObservation const& observed);
     void restore_clients(); ///< Move hidden clients back on screen before releasing X
 
     // wm_transition.cpp: operation completion and publication
     void complete_transition();
-    bool publish_clients(std::vector<State::Projected> const& clients);
+    bool publish_clients(std::span<State::Projected const> clients, xcb_window_t configure = XCB_NONE);
     bool write_geometry(xcb_window_t window, Output& output, State::Presentation const& presentation);
     void send_configure_notify(xcb_window_t window, State::Presentation const& presentation);
     bool publish(
@@ -165,13 +164,13 @@ private:
     void publish_properties(Client const& client, Output& output);
     void publish_urgency(Client const& client, Output& output);
     void publish_fixtures();
-    void publish_root();
+    void publish_root(std::span<State::Projected const> clients);
     std::optional<uint32_t> restack(State::FullscreenVisibility const& fullscreen, bool reassert);
     void restore_withdrawn(xcb_window_t window, State::Presentation const& presentation);
-    std::vector<xcb_window_t> withdraw_removed();
+    void unmanage(xcb_window_t window, bool restore);
     // Drops LWM's button grab and event selection on a window it no longer tracks.
     void release_window(xcb_window_t window);
-    void forget_withdrawn(std::span<xcb_window_t const> windows);
+    void forget_withdrawn(xcb_window_t window);
     void commit_focus();
 
     // wm_events.cpp: X event handlers
@@ -181,10 +180,9 @@ private:
     void handle_motion_notify(xcb_motion_notify_event_t const& e);
     void handle_button_press(xcb_button_press_event_t const& e);
     void handle_key_press(xcb_key_press_event_t const& e);
+    void answer_property(xcb_window_t window, xcb_atom_t property);
     void handle_client_message(xcb_client_message_event_t const& e);
     void handle_restack_message(xcb_client_message_event_t const& e);
-    void handle_wm_state_change(xcb_client_message_event_t const& e);
-    void handle_moveresize_window(xcb_client_message_event_t const& e);
     void handle_wm_moveresize(xcb_client_message_event_t const& e);
     void handle_configure_request(xcb_configure_request_event_t const& e);
     bool grab_pointer(xcb_cursor_t cursor = XCB_NONE);
@@ -201,10 +199,10 @@ private:
     // wm_ipc.cpp
     void handle_command(xcb_window_t requester);
     std::string handle_request(std::string_view text);
-    std::string state_json() const;
+    std::string state_json(std::span<State::Projected const> clients) const;
 
     // wm_restart.cpp
-    bool release_predecessor();
+    std::pair<bool, std::optional<restart::Snapshot>> release_predecessor();
     void prepare_restart();
 };
 

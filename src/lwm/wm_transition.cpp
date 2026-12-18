@@ -5,6 +5,7 @@
 #include "lwm/core/stacking.hpp"
 #include "wm.hpp"
 #include <algorithm>
+#include <cstring>
 #include <ranges>
 #include <xcb/xcb_icccm.h>
 
@@ -14,25 +15,20 @@ namespace lwm {
 // Compare complete projections with prior output, so mutations need no change lists.
 void WindowManager::complete_transition()
 {
-    bool obligations =
-        !configure_replies_.empty() || !property_replies_.empty() || restack_requested_ || republish_properties_;
-    if (!obligations && state_.revision() == published_revision_)
+    auto owed = std::exchange(owed_, { });
+    if (!owed.configure && !owed.withdrawn && !owed.restack && !owed.republish && state_.revision() == published_revision_)
         return;
 
     // Inputs and domain resolution; State may still change.
-    auto focus_request = state_.settle(last_input_time_);
+    auto [focus_request, fullscreen] = state_.settle(last_input_time_);
     bool released = !state_.drag() && release_pointer();
-    auto fullscreen = state_.fullscreen_visibility();
     // Root properties derive from State alone; obligations without a revision leave them.
     bool revised = std::exchange(published_revision_, state_.revision()) != state_.revision();
-
-    // An owed answer is written even when the published value is unchanged.
-    for (auto const& key : property_replies_) properties_.erase(key);
 
     // Publication reads a frozen model.
     state_.freeze();
     auto clients = state_.project(fullscreen);
-    bool moved = publish_clients(clients);
+    bool moved = publish_clients(clients, owed.configure);
     if (focus_request)
     {
         commit_focus();
@@ -43,15 +39,21 @@ void WindowManager::complete_transition()
         publish_properties(*projected.client, outputs_.at(projected.client->id));
     publish_fixtures();
     if (revised)
-        publish_root();
-    auto restacked = restack(fullscreen, focus_request);
-    auto withdrawn = withdraw_removed();
+        publish_root(clients);
+    auto restacked = restack(fullscreen, focus_request || owed.restack);
+    if (owed.withdrawn)
+    {
+        uint32_t const withdrawn[] = { XCB_ICCCM_WM_STATE_WITHDRAWN, 0 };
+        publish(owed.withdrawn, atoms_.wm_state, atoms_.wm_state, withdrawn);
+        release_window(owed.withdrawn);
+    }
     // One round trip after every move collects the crossings it caused and any
     // property a withdrawn client rewrote.
     bool drain = !state_.drag() && (released || moved || restacked);
-    if (drain || !withdrawn.empty())
+    if (drain || owed.withdrawn)
         sync_events();
-    forget_withdrawn(withdrawn);
+    if (owed.withdrawn)
+        forget_withdrawn(owed.withdrawn);
     // Drop crossings so stale pointer focus cannot override the result. A restack
     // alone leaves the crossings the pointer made before it.
     if (drain)
@@ -64,10 +66,6 @@ void WindowManager::complete_transition()
     conn_.flush();
     state_.thaw();
 
-    configure_replies_.clear();
-    property_replies_.clear();
-    restack_requested_ = false;
-    republish_properties_ = false;
     LWM_ASSERT_INVARIANTS(state_);
 }
 
@@ -78,7 +76,7 @@ void WindowManager::complete_transition()
 // without a resize the toolkit could answer. Synthetic notifications, hiding's too,
 // report the rectangle State presents when shown, so a toolkit tracking its position
 // never takes the hiding place for its own. Returns whether anything moved under the pointer.
-bool WindowManager::publish_clients(std::vector<State::Projected> const& clients)
+bool WindowManager::publish_clients(std::span<State::Projected const> clients, xcb_window_t configure)
 {
     bool moved = false;
     // Keep a split resize's configure requests together on the server.
@@ -89,15 +87,15 @@ bool WindowManager::publish_clients(std::vector<State::Projected> const& clients
     for (auto const& [client, presentation] : clients)
     {
         auto& output = outputs_[client->id];
-        auto target = presentation;
-        if (!target)
-        {
-            target = output.presentation ? *output.presentation : state_.presentation(*client);
-            target->geometry.x = INT16_MAX;
-        }
-        bool written = write_geometry(client->id, output, *target);
-        if (configure_replies_.erase(client->id) || written)
-            send_configure_notify(client->id, presentation ? *presentation : state_.presentation(*client));
+        auto shown = presentation;
+        if (!shown && !output.presentation)
+            shown = state_.presentation(*client);
+        auto target = shown ? *shown : *output.presentation;
+        if (!presentation)
+            target.geometry.x = INT16_MAX;
+        bool written = write_geometry(client->id, output, target);
+        if (configure == client->id || written)
+            send_configure_notify(client->id, shown ? *shown : state_.presentation(*client));
         moved |= written;
     }
     if (resizing_tiles)
@@ -129,18 +127,10 @@ bool WindowManager::write_geometry(xcb_window_t window, Output& output, State::P
         border
     );
     output.presentation = presentation;
-    uint32_t values[] = { static_cast<uint32_t>(geometry.x),
-                          static_cast<uint32_t>(geometry.y),
-                          geometry.width,
-                          geometry.height,
-                          border };
-    xcb_configure_window(
-        conn_.get(),
-        window,
-        XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT
-            | XCB_CONFIG_WINDOW_BORDER_WIDTH,
-        values
-    );
+    xcb_configure_window_value_list_t values{ geometry.x, geometry.y, geometry.width, geometry.height, border };
+    constexpr uint16_t mask = XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH
+        | XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_BORDER_WIDTH;
+    xcb_configure_window_aux(conn_.get(), window, mask, &values);
     return true;
 }
 
@@ -156,7 +146,11 @@ void WindowManager::send_configure_notify(xcb_window_t window, State::Presentati
     event.width = geometry.width;
     event.height = geometry.height;
     event.border_width = static_cast<uint16_t>(border);
-    xcb_send_event(conn_.get(), 0, window, XCB_EVENT_MASK_STRUCTURE_NOTIFY, reinterpret_cast<char*>(&event));
+    // SendEvent always copies 32 bytes. XCB's ConfigureNotify omits the tail padding.
+    char wire[32]{ };
+    static_assert(sizeof(event) <= sizeof(wire));
+    std::memcpy(wire, &event, sizeof(event));
+    xcb_send_event(conn_.get(), 0, window, XCB_EVENT_MASK_STRUCTURE_NOTIFY, wire);
 }
 
 // Writes a property unless the same bytes were last written there; nullopt deletes it.
@@ -164,18 +158,14 @@ bool WindowManager::publish(
     xcb_window_t window, xcb_atom_t property, xcb_atom_t type, uint8_t format, std::optional<std::string_view> bytes
 )
 {
-    auto [it, inserted] = properties_.try_emplace({ window, property });
-    auto const& previous = it->second.value;
-    if (!inserted && (previous && bytes ? *previous == *bytes : !previous && !bytes))
+    auto key = std::pair{ window, property };
+    auto it = properties_.lower_bound(key);
+    if (it != properties_.end() && it->first == key && it->second.value == bytes)
         return false;
     auto sequence = write_property(window, property, type, format, bytes);
     if (!sequence)
-    {
-        if (inserted)
-            properties_.erase(it);
         return false;
-    }
-    it->second = { bytes ? std::optional<std::string>{ *bytes } : std::nullopt, *sequence };
+    properties_.insert_or_assign(it, key, Published{ std::optional<std::string>{ bytes }, *sequence });
     return true;
 }
 
@@ -232,14 +222,7 @@ void WindowManager::publish_properties(Client const& client, Output& output)
     publish(id, e->_NET_WM_DESKTOP, XCB_ATOM_CARDINAL, desktop);
     uint32_t const wm_state[] = { client.iconic ? XCB_ICCCM_WM_STATE_ICONIC : XCB_ICCCM_WM_STATE_NORMAL, 0 };
     publish(id, atoms_.wm_state, atoms_.wm_state, wm_state);
-    // Floating clients add the trailing move and resize actions.
-    xcb_atom_t const actions[] = { e->_NET_WM_ACTION_CLOSE,         e->_NET_WM_ACTION_CHANGE_DESKTOP,
-                                   e->_NET_WM_ACTION_STICK,         e->_NET_WM_ACTION_FULLSCREEN,
-                                   e->_NET_WM_ACTION_ABOVE,         e->_NET_WM_ACTION_BELOW,
-                                   e->_NET_WM_ACTION_MAXIMIZE_VERT, e->_NET_WM_ACTION_MAXIMIZE_HORZ,
-                                   e->_NET_WM_ACTION_MOVE,          e->_NET_WM_ACTION_RESIZE };
-    auto allowed = std::span(actions).first(!client.tiled() ? 10 : 8);
-    publish(id, e->_NET_WM_ALLOWED_ACTIONS, XCB_ATOM_ATOM, allowed);
+    publish(id, e->_NET_WM_ALLOWED_ACTIONS, XCB_ATOM_ATOM, ewmh_.actions(client.tiled()));
     publish(id, atoms_.lwm_window_class, e->UTF8_STRING, 8, client_kind_str(client));
     if (auto const& m = client.fullscreen_monitors)
     {
@@ -298,11 +281,11 @@ void WindowManager::commit_focus()
 
 // Root publication
 
-void WindowManager::publish_root()
+void WindowManager::publish_root(std::span<State::Projected const> clients)
 {
     auto* e = ewmh_.get();
     xcb_window_t root = conn_.screen()->root;
-    publish(root, e->_NET_CLIENT_LIST, XCB_ATOM_WINDOW, state_.registered_windows());
+    publish(root, e->_NET_CLIENT_LIST, XCB_ATOM_WINDOW, state_.registered_windows(clients));
 
     // Monitor-major flat desktops. Workareas and viewports are relative to the
     // origin of the combined monitor bounds.
@@ -339,7 +322,7 @@ void WindowManager::publish_root()
     // Drags change geometry, which the exposed state omits, every motion; the
     // completion that ends a drag publishes its monitor or ratio outcome.
     if (!state_.drag())
-        publish(wm_window_, atoms_.lwm_state, e->UTF8_STRING, 8, state_json());
+        publish(wm_window_, atoms_.lwm_state, e->UTF8_STRING, 8, state_json(clients));
 }
 
 // A changed desired order, a forwarded restack, or an explicit focus request
@@ -350,7 +333,7 @@ std::optional<uint32_t> WindowManager::restack(State::FullscreenVisibility const
 {
     auto order = stacking::compute_order(state_, fullscreen);
     bool changed = publish(conn_.screen()->root, ewmh_.get()->_NET_CLIENT_LIST_STACKING, XCB_ATOM_WINDOW, order);
-    if ((!changed && !restack_requested_ && !reassert) || order.size() < 2)
+    if ((!changed && !reassert) || order.size() < 2)
         return std::nullopt;
     std::optional<uint32_t> first;
     for (auto const& move : stacking::plan_moves(root_children(), order))
@@ -376,22 +359,19 @@ void WindowManager::restore_withdrawn(xcb_window_t window, State::Presentation c
         write_geometry(window, output, presentation);
 }
 
-// Unmanaged windows are withdrawn: WM_STATE says so, and LWM releases the window's
-// click-to-focus grab and its event selection, which no longer serve it. Returns
-// the withdrawn windows.
-std::vector<xcb_window_t> WindowManager::withdraw_removed()
+// Only a withdrawal restores geometry. Destruction and reparenting just
+// relinquish ownership. Completion releases the X resources in either case.
+void WindowManager::unmanage(xcb_window_t window, bool restore)
 {
-    std::vector<xcb_window_t> removed;
-    for (auto const& [window, output] : outputs_)
-        if (!state_.find(window) && !state_.find_fixture(window))
-            removed.push_back(window);
-    for (auto window : removed)
+    if (restore)
     {
-        uint32_t const withdrawn[] = { XCB_ICCCM_WM_STATE_WITHDRAWN, 0 };
-        publish(window, atoms_.wm_state, atoms_.wm_state, withdrawn);
-        release_window(window);
+        if (auto geometry = state_.withdraw(window))
+            restore_withdrawn(window, *geometry);
     }
-    return removed;
+    else
+        state_.erase(window);
+    if (outputs_.contains(window))
+        owed_.withdrawn = window;
 }
 
 void WindowManager::release_window(xcb_window_t window)
@@ -405,23 +385,20 @@ void WindowManager::release_window(xcb_window_t window)
 // may already have rewritten either for its next map, as toolkits do when hiding and
 // showing at once; a queued notification of that change keeps it. The notification
 // of LWM's own write carries that write's sequence, so it does not count.
-void WindowManager::forget_withdrawn(std::span<xcb_window_t const> windows)
+void WindowManager::forget_withdrawn(xcb_window_t window)
 {
     auto* e = ewmh_.get();
-    for (auto window : windows)
-    {
-        for (auto atom : { e->_NET_WM_STATE, e->_NET_WM_DESKTOP })
-            if (auto it = properties_.find({ window, atom }); it != properties_.end()
-                && std::ranges::none_of(deferred_events_, [&](auto const& event)
-                {
-                    auto const& notify = reinterpret_cast<xcb_property_notify_event_t const&>(event);
-                    return event.response_type == XCB_PROPERTY_NOTIFY && notify.window == window && notify.atom == atom
-                        && static_cast<int32_t>(event.full_sequence - it->second.sequence) > 0;
-                }))
-                xcb_delete_property(conn_.get(), window, atom);
-        properties_.erase(properties_.lower_bound({ window, 0 }), properties_.upper_bound({ window, UINT32_MAX }));
-        outputs_.erase(window);
-    }
+    for (auto atom : { e->_NET_WM_STATE, e->_NET_WM_DESKTOP })
+        if (auto it = properties_.find({ window, atom }); it != properties_.end()
+            && std::ranges::none_of(deferred_events_, [&](auto const& event)
+            {
+                auto const& notify = reinterpret_cast<xcb_property_notify_event_t const&>(event);
+                return event.response_type == XCB_PROPERTY_NOTIFY && notify.window == window && notify.atom == atom
+                    && static_cast<int32_t>(event.full_sequence - it->second.sequence) > 0;
+            }))
+            xcb_delete_property(conn_.get(), window, atom);
+    properties_.erase(properties_.lower_bound({ window, 0 }), properties_.upper_bound({ window, UINT32_MAX }));
+    outputs_.erase(window);
 }
 
 } // namespace lwm

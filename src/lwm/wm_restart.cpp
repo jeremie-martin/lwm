@@ -23,7 +23,7 @@ constexpr char const* kPredecessorConnection = "LWM_RESTART_FD";
 // its resources, and its snapshot is taken over. Returns whether this start continues
 // an exec restart. Only that handoff carries a snapshot; one left by an exec into
 // another program is stale and is discarded, whatever its type.
-bool WindowManager::release_predecessor()
+std::pair<bool, std::optional<restart::Snapshot>> WindowManager::release_predecessor()
 {
     int pid = 0, fd = -1;
     auto const* value = std::getenv(kPredecessorConnection);
@@ -36,14 +36,14 @@ bool WindowManager::release_predecessor()
         restarted ? xproperty::text(conn_.get(), root, atoms_.lwm_restart, ewmh_.get()->UTF8_STRING) : std::nullopt;
     xcb_delete_property(conn_.get(), root, atoms_.lwm_restart);
     if (!text)
-        return restarted;
-    handoff_ = restart::decode(*text);
-    if (!handoff_)
+        return { restarted, std::nullopt };
+    auto snapshot = restart::decode(*text);
+    if (!snapshot)
         LWM_LOG_WARN("Ignoring restart state: malformed or not format {}; adopting windows afresh", restart::format);
     else
         LWM_LOG_INFO("Restart state accepted: monitors={} clients={} focused_monitor={} active_window={:#x}",
-                     handoff_->monitors.size(), handoff_->clients.size(), handoff_->focused_monitor, handoff_->active);
-    return restarted;
+                     snapshot->monitors.size(), snapshot->clients.size(), snapshot->focused_monitor, snapshot->active);
+    return { restarted, std::move(snapshot) };
 }
 
 void WindowManager::prepare_restart()

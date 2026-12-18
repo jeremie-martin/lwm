@@ -65,10 +65,12 @@ everything the model needs:
   warping the pointer, restarting, or reloading the file.
 
 Observation is pipelined. `observe()` checks attributes, subscribes every manageable
-window before reading identity, then lets `State::role()` choose the remaining reads.
+window before reading identity, then lets `State::Admission::role()` choose the remaining reads.
 Each stage costs a fixed number of round trips
 per batch. Property notifications use the same decoders. No X-reading callback enters
 the model, and the shell does not retain a role alongside the observation.
+During startup the same temporary admission index serves role lookup and
+restoration. It borrows the snapshot only for the duration of the scan.
 
 The pointer grab is an effect derived from the model: the shell acquires it before a
 drag starts and completion releases it once the model no longer has a drag, whether
@@ -130,17 +132,19 @@ domain decisions.
 An operation is one dispatched X event (including an IPC request),
 a topology pass, or the startup scan. Handlers call `State` and retain only
 obligations the model cannot express: ConfigureRequest replies, property answers
-owed to state requests, forwarded restacks, and outputs forgotten after an external
-write.
+owed to state requests, forwarded restacks, withdrawal of one window, and
+outputs forgotten after an external write. A request can require both a property
+answer and a geometry notification for its window.
 
 `complete_transition()` orders completion:
 
 1. Return if neither the revision nor any obligation changed.
 2. `State::settle()` ends a drag whose context changed and resolves final focus,
-   recency, user time and urgency. It returns any focus request for publication.
+   recency, user time and urgency. It returns both the focus request and the fullscreen
+   visibility used to check eligibility.
    Release the pointer if no drag remains.
-3. Freeze `State`. Derive fullscreen visibility and one projection per client from it,
-   including a tiled drag preview.
+3. Freeze `State`. Project each client in registration order, including a tiled
+   drag preview. Root publication reuses this order for the client list and IPC.
 4. Hide, configure and map clients; acknowledge ConfigureRequests; commit explicit
    focus; publish client and fixture properties, root properties when the revision
    changed, and stacking; withdraw removed windows, releasing LWM's grab and event
@@ -163,7 +167,7 @@ events only around the rewrite, so its own publication does not echo back into t
 event loop. The observation costs one round trip and defers other queued events
 without dispatching them; passive clients need no timestamp observation.
 
-The event loop polls the X connection, its only event source. Each event completes its
+The event loop waits through XCB whenever its deferred queue is empty. Each event completes its
 operation; batches stop after 64 events or 2 ms so topology refreshes and connection
 checks still run under load. Already-read pointer motion is coalesced up to the next
 non-motion event. Crossing drains only consume events already queued and defer
@@ -178,8 +182,8 @@ never overrides another stop.
 Roles follow identity first: a predecessor's saved fixtures keep their role and saved
 clients stay clients; only newcomers choose a role from their window type.
 `classify()` allocates registration ranks in observation order, registers fixtures
-directly and returns client candidates with their rank, rule, mode, desktop hint and
-initial state. Installing a candidate preserves that rank; placement dependencies
+and surviving clients directly and returns newcomer candidates with their rank,
+rule, mode, desktop hint and initial state. Installing a candidate preserves that rank; placement dependencies
 cannot reorder registration. Adoption reserves the saved rank range before registering
 newcomers, and restoration reinstates surviving identities' saved ranks.
 
@@ -339,7 +343,9 @@ configuration: omitted settings take the `Config` member initializers, and omitt
 bindings and rules are empty. The built-in configuration is `config.toml.example`,
 embedded with `#embed` and parsed by the same loader; it binds keys and leaves settings
 at their initializers. Binding command text and IPC requests share one
-command parser; bindings reject queries.
+command parser. Bindings reject queries. Keyboard and mouse bindings use maps
+keyed by modifiers and keysym or button number. Insertion checks duplicates after
+normalization.
 Actions succeed silently; their outcome is the published state. Execution copies a
 binding's action because reload can replace the configuration that owns it. A
 MappingNotify refreshes the key symbols and regrabs bindings. Startup options, not
