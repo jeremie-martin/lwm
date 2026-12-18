@@ -283,8 +283,8 @@ public:
     std::expected<ScratchpadConfig const*, std::string> toggle_scratchpad(std::string_view name);
     void scratchpad_pending(std::string_view name, bool pending);
     bool pool_scratchpad(xcb_window_t id);
-    // Hide the client in the pool. Claims, fullscreen, iconic and dragged
-    // clients are left alone.
+    // Hide the client in the pool. Claims, fullscreen and iconic clients are left
+    // alone, and nothing is stashed during a drag.
     void stash(xcb_window_t id);
     // Recall or focus the pool target; an active local target rotates the pool.
     void cycle_scratchpad_pool();

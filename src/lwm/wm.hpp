@@ -42,21 +42,6 @@ public:
     std::string const& restart_binary() const { return restart_binary_; }
 
 private:
-    // Atoms outside xcb-ewmh's set, interned once at startup.
-    struct Atoms
-    {
-        xcb_atom_t wm_state;
-        xcb_atom_t wm_delete_window;
-        xcb_atom_t wm_take_focus;
-        xcb_atom_t wm_change_state;
-        xcb_atom_t wm_s0;
-        xcb_atom_t lwm_command;
-        xcb_atom_t lwm_reply;
-        xcb_atom_t lwm_window_class;
-        xcb_atom_t lwm_state;
-        xcb_atom_t lwm_restart;
-    };
-
     // Last submitted bytes (nullopt records deletion); refused writes are not recorded.
     // An unknown property is always written, so a fresh WM replaces stale values.
     // A notification carrying a later sequence than LWM's write is another client's change.
@@ -79,7 +64,6 @@ private:
 
     Connection conn_;
     Ewmh ewmh_;
-    Atoms atoms_{ };
     State state_;
     std::unordered_map<xcb_window_t, Output> outputs_;
     std::string config_path_;
@@ -112,15 +96,11 @@ private:
     xcb_cursor_t current_root_cursor_ = XCB_NONE;
 
     // wm.cpp: process, X setup, and X reads
-    void intern_atoms();
-    void create_wm_window();
+    void claim_screen();
     void create_cursors();
-    void setup_root();
-    void claim_wm_ownership();
     void grab_buttons();
     void grab_keys();
     Config const& config() const { return state_.config(); }
-    Topology discover_topology();
     void refresh_topology();
     void defer_queued_events();
     void sync_events();
@@ -140,10 +120,6 @@ private:
     uint32_t read_user_time(xcb_window_t window) const;
     void handle_property_notify(xcb_property_notify_event_t const& event);
 
-    // wm_manage.cpp: admission adapters
-    void scan_existing_windows(bool restarted);
-    void manage(WindowObservation const& observed);
-    void restore_clients(); ///< Move hidden clients back on screen before releasing X
 
     // wm_transition.cpp: operation completion and publication
     void complete_transition();
@@ -164,29 +140,23 @@ private:
     );
     void publish_properties(Client const& client, Output& output);
     void publish_urgency(Client const& client, Output& output);
-    void publish_fixtures();
     void publish_root();
     std::optional<uint32_t> restack(std::span<State::Projected const> clients, bool reassert);
-    void restore_withdrawn(xcb_window_t window, State::Presentation const& presentation);
     void unmanage(xcb_window_t window, bool restore);
     // Drops LWM's button grab and event selection on a window it no longer tracks.
     void release_window(xcb_window_t window);
     void forget_withdrawn(xcb_window_t window);
     void commit_focus();
 
-    // wm_events.cpp: X event handlers
+    // wm_events.cpp: X event handlers and admission adapters
     void handle_event(xcb_generic_event_t const& event);
-    void handle_map_request(xcb_map_request_event_t const& e);
-    void handle_enter_notify(xcb_enter_notify_event_t const& e);
+    void manage(WindowObservation const& observed);
     void handle_motion_notify(xcb_motion_notify_event_t const& e);
     void handle_button_press(xcb_button_press_event_t const& e);
     void handle_key_press(xcb_key_press_event_t const& e);
     void answer_property(xcb_window_t window, xcb_atom_t property);
     void handle_client_message(xcb_client_message_event_t const& e);
-    void handle_restack_message(xcb_client_message_event_t const& e);
     void handle_wm_moveresize(xcb_client_message_event_t const& e);
-    void handle_configure_request(xcb_configure_request_event_t const& e);
-    bool grab_pointer(xcb_cursor_t cursor = XCB_NONE);
     bool release_pointer(); ///< Whether a grab ended, generating crossings to drain
     void begin_interaction(State::Interaction const& interaction, int16_t x, int16_t y, uint8_t button);
     xcb_cursor_t split_cursor(State::SplitHit const& split) const;
@@ -198,7 +168,6 @@ private:
 
     // wm_ipc.cpp
     void handle_command(xcb_window_t requester);
-    std::string handle_request(std::string_view text);
     std::string state_json() const;
 
     // wm_restart.cpp

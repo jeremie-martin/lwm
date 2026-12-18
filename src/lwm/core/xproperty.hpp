@@ -41,17 +41,23 @@ inline std::optional<uint32_t> scalar(xcb_connection_t* connection, xcb_get_prop
     return values.size() == 1 ? std::optional{ values.front() } : std::nullopt;
 }
 
+// 8-bit text of one type, possibly a prefix bounded by the request.
+inline std::optional<std::string> string(Reply const& reply, xcb_atom_t type)
+{
+    if (!reply || reply->type != type || reply->format != 8)
+        return std::nullopt;
+    return std::string(
+        static_cast<char const*>(xcb_get_property_value(reply.get())),
+        static_cast<size_t>(xcb_get_property_value_length(reply.get()))
+    );
+}
+
 // Complete 8-bit text of one type, optionally deleted by the same request.
 inline std::optional<std::string>
 text(xcb_connection_t* connection, xcb_window_t window, xcb_atom_t property, xcb_atom_t type, bool remove = false)
 {
     auto value = receive(connection, xcb_get_property(connection, remove, window, property, type, 0, UINT32_MAX / 4));
-    if (!complete(value, type, 8))
-        return std::nullopt;
-    return std::string(
-        static_cast<char const*>(xcb_get_property_value(value.get())),
-        static_cast<size_t>(xcb_get_property_value_length(value.get()))
-    );
+    return value && value->bytes_after == 0 ? string(value, type) : std::nullopt;
 }
 
 } // namespace lwm::xproperty

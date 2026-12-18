@@ -1,4 +1,5 @@
 #include "ewmh.hpp"
+#include "command.hpp"
 #include "xconnection.hpp"
 #include <algorithm>
 
@@ -7,11 +8,22 @@ Ewmh::Ewmh(Connection& conn)
     : conn_(conn)
 {
     xcb_intern_atom_cookie_t* cookies = xcb_ewmh_init_atoms(conn_.get(), &ewmh_);
-    auto focused_cookie = xcb_intern_atom(conn_.get(), 0, 21, "_NET_WM_STATE_FOCUSED");
-    bool initialized = xcb_ewmh_init_atoms_replies(&ewmh_, cookies, nullptr);
-    auto focused = reply(xcb_intern_atom_reply(conn_.get(), focused_cookie, nullptr));
-    if (!initialized || !focused)
-        throw std::runtime_error("Failed to initialize EWMH atoms");
+    std::pair<char const*, xcb_atom_t*> const names[] = {
+        { "WM_STATE", &atoms.wm_state },
+        { "WM_DELETE_WINDOW", &atoms.wm_delete_window },
+        { "WM_TAKE_FOCUS", &atoms.wm_take_focus },
+        { "WM_CHANGE_STATE", &atoms.wm_change_state },
+        { "WM_S0", &atoms.wm_s0 },
+        { command::command_atom, &atoms.lwm_command },
+        { command::reply_atom, &atoms.lwm_reply },
+        { "_LWM_WINDOW_CLASS", &atoms.lwm_window_class },
+        { command::state_atom, &atoms.lwm_state },
+        { "_LWM_RESTART", &atoms.lwm_restart },
+        { "_NET_WM_STATE_FOCUSED", &atoms.net_wm_state_focused },
+    };
+    bool interned = intern_atoms(conn_.get(), names);
+    if (!xcb_ewmh_init_atoms_replies(&ewmh_, cookies, nullptr) || !interned)
+        throw std::runtime_error("Failed to initialize atoms");
     auto& e = ewmh_;
     actions_ = { e._NET_WM_ACTION_CLOSE,         e._NET_WM_ACTION_CHANGE_DESKTOP,
                  e._NET_WM_ACTION_STICK,         e._NET_WM_ACTION_FULLSCREEN,
@@ -29,13 +41,13 @@ Ewmh::Ewmh(Connection& conn)
     state_atoms_ = { e._NET_WM_STATE_FULLSCREEN,     e._NET_WM_STATE_ABOVE,          e._NET_WM_STATE_BELOW,
                      e._NET_WM_STATE_STICKY,         e._NET_WM_STATE_MODAL,          e._NET_WM_STATE_SKIP_TASKBAR,
                      e._NET_WM_STATE_SKIP_PAGER,     e._NET_WM_STATE_MAXIMIZED_HORZ, e._NET_WM_STATE_MAXIMIZED_VERT,
-                     e._NET_WM_STATE_HIDDEN,         e._NET_WM_STATE_DEMANDS_ATTENTION, focused->atom };
+                     e._NET_WM_STATE_HIDDEN,         e._NET_WM_STATE_DEMANDS_ATTENTION, atoms.net_wm_state_focused };
 }
 
 Ewmh::~Ewmh() { xcb_ewmh_connection_wipe(&ewmh_); }
 
 // Keep advertised atoms aligned with the implemented contract in X11.md.
-void Ewmh::advertise(xcb_window_t check, xcb_atom_t window_class)
+void Ewmh::advertise(xcb_window_t check)
 {
     xcb_ewmh_set_supporting_wm_check(&ewmh_, conn_.screen()->root, check);
     xcb_ewmh_set_supporting_wm_check(&ewmh_, check, check);
@@ -72,7 +84,7 @@ void Ewmh::advertise(xcb_window_t check, xcb_atom_t window_class)
     supported.append_range(type_atoms_);
     supported.append_range(actions_);
     supported.append_range(state_atoms_);
-    supported.push_back(window_class);
+    supported.push_back(atoms.lwm_window_class);
     xcb_ewmh_set_supported(&ewmh_, 0, supported.size(), supported.data());
 }
 
@@ -84,13 +96,13 @@ WindowStates Ewmh::states(std::span<xcb_atom_t const> atoms) const
     return states;
 }
 
-Ewmh::StateAtoms Ewmh::atoms(WindowStates enabled) const
+Ewmh::StateAtoms Ewmh::state_atoms(WindowStates enabled) const
 {
-    StateAtoms atoms;
+    StateAtoms result;
     for (size_t i = 0; i < state_atoms_.size(); ++i)
         if (enabled.has(static_cast<WindowState>(i)))
-            atoms.push_back(state_atoms_[i]);
-    return atoms;
+            result.push_back(state_atoms_[i]);
+    return result;
 }
 
 WindowType Ewmh::window_type(std::span<xcb_atom_t const> atoms) const

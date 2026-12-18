@@ -118,6 +118,9 @@ void State::restore(restart::Snapshot const& snapshot)
         next_recency_ = std::max(next_recency_, client.mru_order + 1);
         next_claim_ = std::max(next_claim_, client.fullscreen_claim + 1);
     }
+    // Fullscreen monitor hints index the predecessor's server order.
+    if (!std::ranges::equal(snapshot.heads, topology_.outputs, { }, { }, &Topology::Output::name))
+        for (auto& client : clients_ | std::views::values) client.fullscreen_monitors.reset();
     monitors_ = snapshot.monitors;
     focused_monitor_ = snapshot.focused_monitor;
     active_window_ = snapshot.active;

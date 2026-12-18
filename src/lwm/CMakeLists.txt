@@ -18,7 +18,6 @@ add_library(liblwm STATIC
     config/config.cpp
     layout/layout.cpp
     wm_actions.cpp
-    wm_manage.cpp
     wm_observe.cpp
     wm_ipc.cpp
     wm_transition.cpp

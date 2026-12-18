@@ -9,8 +9,6 @@ namespace lwm {
 
 namespace {
 
-std::string ok(std::string const& value) { return "ok " + value; }
-
 // Query records are the IPC wire schema; field order is the JSON order.
 struct WorkspaceView
 {
@@ -129,42 +127,37 @@ void WindowManager::handle_command(xcb_window_t requester)
     auto* c = conn_.get();
     auto utf8 = ewmh_.get()->UTF8_STRING;
     auto request = xproperty::receive(
-        c, xcb_get_property(c, 1, requester, atoms_.lwm_command, utf8, 0, command::max_request_bytes / 4));
+        c, xcb_get_property(c, 1, requester, ewmh_.atoms.lwm_command, utf8, 0, command::max_request_bytes / 4));
     if (!request || request->type == XCB_NONE)
         return; // Not a request: the property is missing or the window is gone.
     // A longer request is read truncated at the limit, which the parser rejects as too large.
-    std::string response = request->type != utf8 || request->format != 8 ? "error request must be UTF-8 text"
-        : handle_request({ static_cast<char const*>(xcb_get_property_value(request.get())),
-                           static_cast<size_t>(xcb_get_property_value_length(request.get())) });
+    auto text = xproperty::string(request, utf8);
+    auto parsed = text ? command::parse_command(*text) : std::unexpected("request must be UTF-8 text");
+    std::expected<std::string, std::string> response = parsed.and_then(
+        [&](command::Request const& request) -> std::expected<std::string, std::string>
+        {
+            if (auto* action = std::get_if<Action>(&request))
+                return execute(*action, "ipc", state_.active_window()).transform([] { return std::string(); });
+            switch (std::get<command::Query>(request))
+            {
+                case command::Query::Version:
+                    return LWM_VERSION;
+                case command::Query::WorkspaceList:
+                    return json(workspace_list(state_));
+                case command::Query::WindowList:
+                    return json(window_list(state_));
+                case command::Query::ScratchpadList:
+                    return json(scratchpad_list(state_));
+                case command::Query::State:
+                    return state_json();
+            }
+            std::unreachable();
+        }
+    );
     complete_transition();
-    if (!write_property(requester, atoms_.lwm_reply, utf8, 8, response))
-        write_property(requester, atoms_.lwm_reply, utf8, 8, "error response too large");
-}
-
-std::string WindowManager::handle_request(std::string_view text)
-{
-    auto request = command::parse_command(text);
-    if (!request)
-        return "error " + request.error();
-    if (auto* action = std::get_if<Action>(&*request))
-    {
-        auto result = execute(*action, "ipc", state_.active_window());
-        return result ? "ok" : "error " + result.error();
-    }
-    switch (std::get<command::Query>(*request))
-    {
-        case command::Query::Version:
-            return ok(LWM_VERSION);
-        case command::Query::WorkspaceList:
-            return ok(json(workspace_list(state_)));
-        case command::Query::WindowList:
-            return ok(json(window_list(state_)));
-        case command::Query::ScratchpadList:
-            return ok(json(scratchpad_list(state_)));
-        case command::Query::State:
-            return ok(state_json());
-    }
-    std::unreachable();
+    auto reply = !response ? "error " + response.error() : response->empty() ? "ok" : "ok " + *response;
+    if (!write_property(requester, ewmh_.atoms.lwm_reply, utf8, 8, reply))
+        write_property(requester, ewmh_.atoms.lwm_reply, utf8, 8, "error response too large");
 }
 
 // The exposed state, also published as _LWM_STATE for watchers.

@@ -20,7 +20,6 @@ Connection::Connection()
     if (!version || !extension || !extension->present
         || std::pair{ version->major_version, version->minor_version } < std::pair{ 1U, 5U })
         throw std::runtime_error("The X server lacks RandR 1.5");
-    randr_event_base_ = extension->first_event;
 }
 
 }

@@ -82,6 +82,8 @@ int main(int argc, char* argv[])
         char* const self = argv[0];
         // After a failed exec, the old WM keeps its connection until recovery owns the screen.
         std::unique_ptr<lwm::WindowManager> predecessor;
+        // argv[0] names the exec'd binary, so it must outlive a failed exec.
+        std::string restart_binary;
 
         while (true)
         {
@@ -109,7 +111,7 @@ int main(int argc, char* argv[])
             if (result != lwm::RunResult::Restart)
                 break;
 
-            std::string restart_binary = wm->restart_binary();
+            restart_binary = wm->restart_binary();
             // A successor restarts from its argv[0], so that names the binary exec'd.
             argv[0] = restart_binary.empty() ? self : restart_binary.data();
             char const* binary = argv[0];

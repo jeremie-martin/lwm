@@ -831,6 +831,7 @@ restart::Snapshot State::snapshot() const
     snapshot.active = active_window_;
     snapshot.focus_released = focus_released_;
     snapshot.monitors = monitors_;
+    snapshot.heads = std::ranges::to<std::vector>(topology_.outputs | std::views::transform(&Topology::Output::name));
     for (auto const* client : clients_by_order()) snapshot.clients.push_back(*client);
     for (auto const& slot : named_scratchpads_)
         if (slot.claimed_window() != XCB_NONE || slot.pending_launch())

@@ -19,8 +19,6 @@ public:
     xcb_screen_t* screen() const { return screen_; }
     xcb_key_symbols_t* keysyms() const { return keysyms_.get(); }
 
-    uint8_t randr_event_base() const { return randr_event_base_; }
-
     void flush() { xcb_flush(conn_.get()); }
     // A request beyond the server's maximum length would close the connection.
     bool fits_property(size_t bytes) const
@@ -38,8 +36,6 @@ private:
     std::unique_ptr<xcb_connection_t, decltype(&xcb_disconnect)> conn_;
     xcb_screen_t* screen_;
     std::unique_ptr<xcb_key_symbols_t, decltype(&xcb_key_symbols_free)> keysyms_;
-
-    uint8_t randr_event_base_ = 0;
 };
 
 } // namespace lwm

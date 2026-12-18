@@ -16,10 +16,8 @@ using xproperty::scalar;
 // Titles are display metadata: a bounded prefix of either encoding.
 std::optional<std::string> text(xcb_connection_t* conn, xcb_get_property_cookie_t cookie, xcb_atom_t type)
 {
-    auto reply = xproperty::receive(conn, cookie);
-    if (!reply || reply->type != type || reply->format != 8 || xcb_get_property_value_length(reply.get()) == 0)
-        return std::nullopt;
-    return std::string(static_cast<char const*>(xcb_get_property_value(reply.get())), xcb_get_property_value_length(reply.get()));
+    auto value = xproperty::string(xproperty::receive(conn, cookie), type);
+    return value && !value->empty() ? value : std::nullopt;
 }
 
 constexpr uint32_t kTitleLimit = 1024;
@@ -235,7 +233,7 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
         w.accepts_input = observed_hints.accepts_input;
         w.urgent = observed_hints.urgent;
         w.size_hints = size_hints(c, cookie.normal_hints);
-        w.supports_take_focus = supports(c, cookie.protocols, atoms_.wm_take_focus);
+        w.supports_take_focus = supports(c, cookie.protocols, ewmh_.atoms.wm_take_focus);
         auto monitors_reply = xproperty::receive(c, cookie.fullscreen_monitors);
         if (auto monitors = xproperty::words(monitors_reply, XCB_ATOM_CARDINAL); monitors.size() == 4)
             w.fullscreen_monitors = FullscreenMonitors{ monitors[0], monitors[1], monitors[2], monitors[3] };
@@ -300,7 +298,7 @@ void WindowManager::handle_property_notify(xcb_property_notify_event_t const& ev
         }
     }
     else if (atom == e->WM_PROTOCOLS)
-        state_.focus_hints(window, client->accepts_input, supports_protocol(window, atoms_.wm_take_focus));
+        state_.focus_hints(window, client->accepts_input, supports_protocol(window, ewmh_.atoms.wm_take_focus));
 }
 
 bool WindowManager::supports_protocol(xcb_window_t window, xcb_atom_t protocol) const

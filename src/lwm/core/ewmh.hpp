@@ -9,11 +9,19 @@
 
 namespace lwm {
 
-// Owns the EWMH connection, the WM's advertisement and atom conversions; completion
-// writes the properties.
+// Owns the EWMH connection, the WM's other atoms, its advertisement and atom
+// conversions; completion writes the properties.
 class Ewmh
 {
 public:
+    // Atoms outside xcb-ewmh's set.
+    struct Atoms
+    {
+        xcb_atom_t wm_state, wm_delete_window, wm_take_focus, wm_change_state, wm_s0;
+        xcb_atom_t lwm_command, lwm_reply, lwm_window_class, lwm_state, lwm_restart;
+        xcb_atom_t net_wm_state_focused;
+    };
+
     explicit Ewmh(Connection& conn);
     ~Ewmh();
 
@@ -22,7 +30,7 @@ public:
 
     // Name the WM's window as the supporting window and advertise the supported
     // atoms, including LWM's extensions.
-    void advertise(xcb_window_t check, xcb_atom_t window_class);
+    void advertise(xcb_window_t check);
 
     // Only floating clients can move and resize.
     std::span<xcb_atom_t const> actions(bool tiled) const
@@ -33,12 +41,13 @@ public:
     // Decode the _NET_WM_STATE atoms LWM understands.
     WindowStates states(std::span<xcb_atom_t const> atoms) const;
     using StateAtoms = std::inplace_vector<xcb_atom_t, std::to_underlying(WindowState::Count)>;
-    StateAtoms atoms(WindowStates enabled) const;
+    StateAtoms state_atoms(WindowStates enabled) const;
 
     // First recognized _NET_WM_WINDOW_TYPE atom, or Normal.
     WindowType window_type(std::span<xcb_atom_t const> atoms) const;
 
     xcb_ewmh_connection_t* get() const { return &ewmh_; }
+    Atoms atoms{ };
 
 private:
     Connection& conn_;

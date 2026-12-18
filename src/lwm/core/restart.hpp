@@ -10,7 +10,7 @@
 // incompatible formats are rejected rather than migrated.
 namespace lwm::restart {
 
-inline constexpr uint32_t format = 20; // Bump when the snapshot schema changes.
+inline constexpr uint32_t format = 21; // Bump when the snapshot schema changes.
 
 struct Snapshot
 {
@@ -19,6 +19,7 @@ struct Snapshot
     xcb_window_t active = XCB_NONE;
     bool focus_released = false; ///< An empty selection was chosen, not left to repair
     std::vector<Monitor> monitors;
+    std::vector<std::string> heads; ///< Output names in server order, which head indices refer to
     std::vector<ClientIntent> clients; ///< Registration order
     std::vector<FixtureIntent> fixtures; ///< Established roles and registration ranks
     std::vector<NamedScratchpad> named_scratchpads;

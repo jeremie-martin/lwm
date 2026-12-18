@@ -3,6 +3,7 @@
 #include "lwm/core/state.hpp"
 #include "state_fixture.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <nlohmann/json.hpp>
 
 using namespace lwm;
@@ -183,6 +184,7 @@ TEST_CASE("Restart wire schema directly represents domain values", "[restart][co
         "monitors": [{"name": "M", "geometry": {"x": 0, "y": 0, "width": 100, "height": 80},
             "current_workspace": 0, "previous_workspace": 0, "workspaces": [{"layout_strategy": "MasterStack", "split_ratios": [],
             "windows": [7], "preferred_tile": 0}]}],
+        "heads": ["M"],
         "clients": [{"id": 7, "monitor": 0, "workspace": 0,
             "mode": {"TiledMode": {"floating": null}},
             "preferences": {"floating": null, "skip_taskbar": null, "skip_pager": null, "layer": null},
@@ -194,6 +196,25 @@ TEST_CASE("Restart wire schema directly represents domain values", "[restart][co
     REQUIRE(decoded);
     CHECK(decoded->clients.at(0).fullscreen_claim == 4);
     CHECK(nlohmann::json::parse(restart::encode(*decoded)) == document);
+}
+
+TEST_CASE("Restart drops fullscreen monitor hints only when head order changed", "[restart][state][monitor]")
+{
+    auto source = test::state(2);
+    add_floating(source, 1);
+    source.fullscreen_monitors(1, FullscreenMonitors{ 0, 0, 1, 1 });
+    auto snapshot = restart::decode(restart::encode(source.snapshot()));
+    REQUIRE(snapshot);
+    // The same outputs, left to right, in either server order.
+    bool reordered = GENERATE(false, true);
+    auto target = test::state();
+    if (reordered)
+        test::outputs(target, { test::output("M1", 1000), test::output("M0") });
+    else
+        test::outputs(target, { test::output("M0"), test::output("M1", 1000) });
+    target.restore(*snapshot);
+    target.adopt({ test::observe(source.require(1)) });
+    CHECK(target.require(1).fullscreen_monitors.has_value() != reordered);
 }
 
 TEST_CASE("Restart restores claim history independently of focus and adoption order", "[restart][state]")

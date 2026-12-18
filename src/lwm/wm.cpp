@@ -17,18 +17,24 @@ WindowManager::WindowManager(Config config, std::string config_path)
     , config_path_(std::move(config_path))
 {
     state_.configure(std::move(config));
-    intern_atoms();
-    create_wm_window();
-    setup_root();
-    claim_wm_ownership();
+    claim_screen();
     auto [restarted, snapshot] = release_predecessor();
     create_cursors();
     grab_buttons();
     refresh_topology();
-    ewmh_.advertise(wm_window_, atoms_.lwm_window_class);
+    ewmh_.advertise(wm_window_);
     if (snapshot)
         state_.restore(*snapshot);
-    scan_existing_windows(restarted);
+    // Every managed client is mapped, so an unmapped one has withdrawn. The pointer
+    // selects the initial monitor only when no predecessor handed over.
+    auto windows = observe(root_children(), true);
+    std::optional<std::pair<int16_t, int16_t>> pointer;
+    auto* c = conn_.get();
+    if (!restarted)
+        if (auto query = reply(xcb_query_pointer_reply(c, xcb_query_pointer(c, conn_.screen()->root), nullptr)))
+            pointer = { query->root_x, query->root_y };
+    state_.adopt(windows, pointer);
+    for (auto const& window : windows) manage(window);
     grab_keys();
     complete_transition();
     LWM_LOG_INFO(
@@ -41,31 +47,6 @@ WindowManager::WindowManager(Config config, std::string config_path)
 }
 
 // X setup
-
-void WindowManager::intern_atoms()
-{
-    std::pair<char const*, xcb_atom_t*> const names[] = {
-        { "WM_STATE", &atoms_.wm_state },
-        { "WM_DELETE_WINDOW", &atoms_.wm_delete_window },
-        { "WM_TAKE_FOCUS", &atoms_.wm_take_focus },
-        { "WM_CHANGE_STATE", &atoms_.wm_change_state },
-        { "WM_S0", &atoms_.wm_s0 },
-        { command::command_atom, &atoms_.lwm_command },
-        { command::reply_atom, &atoms_.lwm_reply },
-        { "_LWM_WINDOW_CLASS", &atoms_.lwm_window_class },
-        { command::state_atom, &atoms_.lwm_state },
-        { "_LWM_RESTART", &atoms_.lwm_restart },
-    };
-    if (!lwm::intern_atoms(conn_.get(), names))
-        throw std::runtime_error("Failed to intern atoms");
-}
-
-void WindowManager::create_wm_window()
-{
-    wm_window_ = input_window(conn_.get(), conn_.screen()->root);
-    // The name identifies LWM to lwmctl from the moment it owns the screen.
-    xcb_ewmh_set_wm_name(ewmh_.get(), wm_window_, command::identity.size(), command::identity.data());
-}
 
 void WindowManager::create_cursors()
 {
@@ -92,8 +73,13 @@ void WindowManager::set_root_cursor(xcb_cursor_t cursor)
     current_root_cursor_ = cursor;
 }
 
-void WindowManager::setup_root()
+// Substructure redirection fails while another manager holds it; then the WM_S0
+// selection is acquired for the supporting window, which also takes IPC requests.
+void WindowManager::claim_screen()
 {
+    wm_window_ = input_window(conn_.get(), conn_.screen()->root);
+    // The name identifies LWM to lwmctl from the moment it owns the screen.
+    xcb_ewmh_set_wm_name(ewmh_.get(), wm_window_, command::identity.size(), command::identity.data());
     uint32_t values[] = { XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY
                           | XCB_EVENT_MASK_ENTER_WINDOW | XCB_EVENT_MASK_LEAVE_WINDOW | XCB_EVENT_MASK_POINTER_MOTION
                           | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_BUTTON_PRESS
@@ -109,11 +95,7 @@ void WindowManager::setup_root()
         conn_.screen()->root,
         XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE | XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE | XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE
     );
-}
-
-void WindowManager::claim_wm_ownership()
-{
-    auto owner = [&] { return reply(xcb_get_selection_owner_reply(conn_.get(), xcb_get_selection_owner(conn_.get(), atoms_.wm_s0), nullptr)); };
+    auto owner = [&] { return reply(xcb_get_selection_owner_reply(conn_.get(), xcb_get_selection_owner(conn_.get(), ewmh_.atoms.wm_s0), nullptr)); };
     auto current = owner();
     if (!current)
         throw std::runtime_error("Failed to query WM selection owner");
@@ -121,12 +103,12 @@ void WindowManager::claim_wm_ownership()
         throw std::runtime_error("Another window manager already owns WM_S0");
     // ICCCM requires a real timestamp to acquire a manager selection and announce it.
     auto time = server_time();
-    xcb_set_selection_owner(conn_.get(), wm_window_, atoms_.wm_s0, time);
+    xcb_set_selection_owner(conn_.get(), wm_window_, ewmh_.atoms.wm_s0, time);
     current = owner();
     if (!current || current->owner != wm_window_)
         throw std::runtime_error("Failed to acquire WM_S0 selection");
     send_message(conn_.get(), conn_.screen()->root, ewmh_.get()->MANAGER, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
-                 { .data32 = { time, atoms_.wm_s0, wm_window_ } });
+                 { .data32 = { time, ewmh_.atoms.wm_s0, wm_window_ } });
 }
 
 // The release is reported too: a drag the press begins must end even when the
@@ -170,7 +152,7 @@ void WindowManager::grab_keys()
 // RandR monitors are what the user sees: one per enabled output, cloned outputs as
 // one, and any defined with `xrandr --setmonitor`. The server lists the primary
 // first, the order of the Xinerama heads it derives from them.
-Topology WindowManager::discover_topology()
+void WindowManager::refresh_topology()
 {
     auto* c = conn_.get();
     auto const* screen = conn_.screen();
@@ -201,10 +183,8 @@ Topology WindowManager::discover_topology()
         LWM_LOG_WARN_LIMIT(std::chrono::seconds(5), "randr: monitors unavailable; using one monitor");
     if (topology.outputs.empty())
         topology.outputs.push_back({ "default", topology.screen });
-    return topology;
+    state_.replace_topology(std::move(topology));
 }
-
-void WindowManager::refresh_topology() { state_.replace_topology(discover_topology()); }
 
 // Event loop
 
@@ -253,7 +233,12 @@ RunResult WindowManager::run()
     xcb_grab_server(conn_.get());
     sync_events();
     while (!deferred_events_.empty()) dispatch_event();
-    restore_clients();
+    // Hidden clients move back to the rectangle they would have if shown.
+    auto clients = state_.project();
+    for (auto& [client, presentation] : clients)
+        if (!presentation)
+            presentation = state_.presentation(*client);
+    publish_clients(clients);
     if (*stop_ == RunResult::Restart)
         prepare_restart();
     // Releasing SubstructureRedirect before X lets a map that waited on the grab reach
@@ -357,7 +342,7 @@ bool WindowManager::launch_program(std::vector<std::string> const& command, std:
 // its connection. See X11.md for close behavior.
 void WindowManager::close_window(xcb_window_t window)
 {
-    if (state_.close(window, supports_protocol(window, atoms_.wm_delete_window)))
+    if (state_.close(window, supports_protocol(window, ewmh_.atoms.wm_delete_window)))
     {
         LWM_LOG_DEBUG("Close: window={:#x}; killing client connection", window);
         xcb_kill_client(conn_.get(), window);
@@ -365,7 +350,7 @@ void WindowManager::close_window(xcb_window_t window)
     }
     // Like WM_TAKE_FOCUS, a client may focus a confirmation child with this time.
     send_message(conn_.get(), window, ewmh_.get()->WM_PROTOCOLS, XCB_EVENT_MASK_NO_EVENT,
-                 { .data32 = { atoms_.wm_delete_window, server_time() } });
+                 { .data32 = { ewmh_.atoms.wm_delete_window, server_time() } });
     LWM_LOG_DEBUG("Close requested: window={:#x} protocol=WM_DELETE_WINDOW", window);
 }
 

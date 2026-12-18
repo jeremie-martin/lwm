@@ -63,7 +63,7 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
             last_input_time_ = time;
     }
     // Only screen, CRTC and output changes are selected.
-    auto randr = conn_.randr_event_base();
+    auto randr = xcb_get_extension_data(conn_.get(), &xcb_randr_id)->first_event;
     if (type == randr + XCB_RANDR_SCREEN_CHANGE_NOTIFY || type == randr + XCB_RANDR_NOTIFY)
     {
         monitors_dirty_ = true;
@@ -85,8 +85,15 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
                 it->second.presentation.reset();
             break;
         }
+        // A managed window is already mapped, or will be when this operation completes.
         case XCB_MAP_REQUEST:
-            return handle_map_request(event_as<xcb_map_request_event_t>(event));
+            if (auto window = event_as<xcb_map_request_event_t>(event).window; !state_.find(window) && !state_.find_fixture(window))
+                for (auto const& observed : observe({ &window, 1 }))
+                {
+                    state_.admit(observed);
+                    manage(observed);
+                }
+            break;
         // LWM never unmaps clients, so any UnmapNotify is a withdrawal. A synthetic
         // one alone means the client unmapped before LWM mapped it, as a client or a
         // popup, so LWM unmaps it again and consumes that unmap's own notification.
@@ -121,7 +128,10 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
                 unmanage(reparent.window, false);
             break;
         case XCB_ENTER_NOTIFY:
-            return handle_enter_notify(event_as<xcb_enter_notify_event_t>(event));
+            if (auto const& e = event_as<xcb_enter_notify_event_t>(event);
+                e.event == conn_.screen()->root || (e.mode == XCB_NOTIFY_MODE_NORMAL && e.detail != XCB_NOTIFY_DETAIL_INFERIOR))
+                state_.hover(e.event, e.root_x, e.root_y);
+            break;
         case XCB_MOTION_NOTIFY:
             return handle_motion_notify(event_as<xcb_motion_notify_event_t>(event));
         case XCB_BUTTON_PRESS:
@@ -136,7 +146,20 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
         case XCB_CLIENT_MESSAGE:
             return handle_client_message(event_as<xcb_client_message_event_t>(event));
         case XCB_CONFIGURE_REQUEST:
-            return handle_configure_request(event_as<xcb_configure_request_event_t>(event));
+        {
+            auto const& e = event_as<xcb_configure_request_event_t>(event);
+            // Every processed request of a managed client gets one acknowledgement.
+            if (state_.find(e.window))
+            {
+                owed_.configure = e.window;
+                return state_.configure_request(e.window, geometry_request(e.value_mask, e.x, e.y, e.width, e.height));
+            }
+            // Unmanaged windows and fixtures are configured as requested.
+            xcb_configure_window_value_list_t values{ e.x, e.y, e.width, e.height, e.border_width, e.sibling, e.stack_mode };
+            xcb_configure_window_aux(conn_.get(), e.window, e.value_mask, &values);
+            owed_.restack |= (e.value_mask & XCB_CONFIG_WINDOW_STACK_MODE) != 0;
+            break;
+        }
         case XCB_PROPERTY_NOTIFY:
             return handle_property_notify(event_as<xcb_property_notify_event_t>(event));
         // A changed keyboard mapping moves keysyms to other keycodes; refreshing
@@ -149,7 +172,7 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
             break;
         }
         case XCB_SELECTION_CLEAR:
-            if (event_as<xcb_selection_clear_event_t>(event).selection == atoms_.wm_s0)
+            if (event_as<xcb_selection_clear_event_t>(event).selection == ewmh_.atoms.wm_s0)
             {
                 LWM_LOG_INFO("Stopping: WM_S0 ownership transferred to another manager");
                 stop_ = RunResult::Exit;
@@ -158,29 +181,45 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
     }
 }
 
-// Window lifetime
-
-// A managed window is already mapped, or will be when this operation completes.
-void WindowManager::handle_map_request(xcb_map_request_event_t const& e)
+// X resources follow the role State chose; observation already selected its
+// events. Mapping is observed, not inferred from the admission path.
+void WindowManager::manage(WindowObservation const& observed)
 {
-    if (state_.find(e.window) || state_.find_fixture(e.window))
-        return;
-    for (auto const& window : observe({ &e.window, 1 }))
+    auto window = observed.id;
+    if (!state_.find(window))
     {
-        state_.admit(window);
-        manage(window);
+        // Fixtures and popups keep their own geometry, so they map at once. A fixture
+        // is tracked until it withdraws; a popup keeps nothing of LWM's.
+        auto const* fixture = state_.find_fixture(window);
+        if (!fixture)
+            release_window(window);
+        // Desktops start below every sibling, not just below managed clients.
+        if (uint32_t below = XCB_STACK_MODE_BELOW; fixture && fixture->role == WindowRole::Desktop)
+            xcb_configure_window(conn_.get(), window, XCB_CONFIG_WINDOW_STACK_MODE, &below);
+        if (!observed.mapped)
+            xcb_map_window(conn_.get(), window);
+        return;
     }
+    // Seed publication with what the window already carries.
+    auto& output = outputs_[window];
+    output.mapped = observed.mapped;
+    output.urgent = observed.urgent;
+    xcb_grab_button(
+        conn_.get(),
+        0,
+        window,
+        XCB_EVENT_MASK_BUTTON_PRESS,
+        XCB_GRAB_MODE_SYNC,
+        XCB_GRAB_MODE_ASYNC,
+        XCB_NONE,
+        XCB_NONE,
+        XCB_BUTTON_INDEX_ANY,
+        XCB_MOD_MASK_ANY
+    );
+    xcb_ewmh_set_frame_extents(ewmh_.get(), window, 0, 0, 0, 0);
 }
 
 // Pointer and keyboard
-
-void WindowManager::handle_enter_notify(xcb_enter_notify_event_t const& e)
-{
-    bool window_crossing = e.event != conn_.screen()->root;
-    if (window_crossing && (e.mode != XCB_NOTIFY_MODE_NORMAL || e.detail == XCB_NOTIFY_DETAIL_INFERIOR))
-        return;
-    state_.hover(e.event, e.root_x, e.root_y);
-}
 
 void WindowManager::handle_motion_notify(xcb_motion_notify_event_t const& e)
 {
@@ -219,29 +258,6 @@ void WindowManager::handle_button_press(xcb_button_press_event_t const& e)
             LWM_LOG_DEBUG("Mouse action failed: button={} error={}", e.detail, result.error());
 }
 
-bool WindowManager::grab_pointer(xcb_cursor_t cursor)
-{
-    // A drag that ended earlier in this operation may still hold the grab.
-    release_pointer();
-    auto grab = reply(xcb_grab_pointer_reply(
-        conn_.get(),
-        xcb_grab_pointer(
-            conn_.get(),
-            0,
-            conn_.screen()->root,
-            XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_BUTTON_RELEASE,
-            XCB_GRAB_MODE_ASYNC,
-            XCB_GRAB_MODE_ASYNC,
-            XCB_NONE,
-            cursor,
-            XCB_CURRENT_TIME
-        ),
-        nullptr
-    ));
-    pointer_grabbed_ = grab && grab->status == XCB_GRAB_STATUS_SUCCESS;
-    return pointer_grabbed_;
-}
-
 bool WindowManager::release_pointer()
 {
     if (!std::exchange(pointer_grabbed_, false))
@@ -258,8 +274,26 @@ void WindowManager::begin_interaction(State::Interaction const& interaction, int
 {
     if (stop_)
         return;
+    // A drag that ended earlier in this operation may still hold the grab.
+    release_pointer();
     auto const* split = std::get_if<State::SplitHit>(&interaction);
-    if (grab_pointer(split ? split_cursor(*split) : XCB_NONE))
+    auto grab = reply(xcb_grab_pointer_reply(
+        conn_.get(),
+        xcb_grab_pointer(
+            conn_.get(),
+            0,
+            conn_.screen()->root,
+            XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_BUTTON_RELEASE,
+            XCB_GRAB_MODE_ASYNC,
+            XCB_GRAB_MODE_ASYNC,
+            XCB_NONE,
+            split ? split_cursor(*split) : XCB_NONE,
+            XCB_CURRENT_TIME
+        ),
+        nullptr
+    ));
+    pointer_grabbed_ = grab && grab->status == XCB_GRAB_STATUS_SUCCESS;
+    if (pointer_grabbed_)
         state_.begin_drag(interaction, x, y, button);
 }
 
@@ -298,7 +332,7 @@ void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
     auto* ewmh = ewmh_.get();
     auto const* client = state_.find(e.window);
     auto const& data = e.data.data32;
-    if (e.type == atoms_.lwm_command && e.window == wm_window_)
+    if (e.type == ewmh_.atoms.lwm_command && e.window == wm_window_)
         handle_command(data[0]);
     // Only managed windows can be closed; LWM's own windows are never targets.
     else if (e.type == ewmh->_NET_CLOSE_WINDOW && (client || state_.find_fixture(e.window)))
@@ -309,14 +343,15 @@ void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
         owed_.configure = e.window;
         state_.fullscreen_monitors(e.window, FullscreenMonitors{ data[0], data[1], data[2], data[3] });
     }
-    else if (e.type == ewmh->_NET_WM_STATE && client && data[0] <= XCB_EWMH_WM_STATE_TOGGLE)
+    else if (e.type == ewmh->_NET_WM_STATE && client)
     {
         answer_property(e.window, e.type);
-        state_.request_states(e.window, static_cast<StateChange>(data[0]), ewmh_.states({ data + 1, 2 }));
+        if (data[0] <= XCB_EWMH_WM_STATE_TOGGLE)
+            state_.request_states(e.window, static_cast<StateChange>(data[0]), ewmh_.states({ data + 1, 2 }));
     }
     // WM_CHANGE_STATE is answered with the WM_STATE State decides.
-    else if (e.type == atoms_.wm_change_state && (client || state_.find_fixture(e.window)))
-        answer_property(e.window, atoms_.wm_state);
+    else if (e.type == ewmh_.atoms.wm_change_state && (client || state_.find_fixture(e.window)))
+        answer_property(e.window, ewmh_.atoms.wm_state);
     else if (e.type == ewmh->_NET_CURRENT_DESKTOP)
     {
         LWM_LOG_DEBUG("_NET_CURRENT_DESKTOP request: desktop={}", data[0]);
@@ -347,22 +382,17 @@ void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
     }
     else if (e.type == ewmh->_NET_WM_MOVERESIZE)
         handle_wm_moveresize(e);
+    // Managed clients keep LWM's global order. Other windows are restacked as
+    // requested, after which LWM reasserts managed ordering.
     else if (e.type == ewmh->_NET_RESTACK_WINDOW)
-        handle_restack_message(e);
-}
-
-// Managed clients keep LWM's global order. Other windows are restacked as
-// requested, after which LWM reasserts managed ordering.
-void WindowManager::handle_restack_message(xcb_client_message_event_t const& e)
-{
-    owed_.restack = true;
-    if (state_.find(e.window))
-        return;
-    xcb_configure_window_value_list_t values{ };
-    values.sibling = e.data.data32[1];
-    values.stack_mode = e.data.data32[2];
-    uint16_t mask = XCB_CONFIG_WINDOW_STACK_MODE | (values.sibling != XCB_NONE ? XCB_CONFIG_WINDOW_SIBLING : 0);
-    xcb_configure_window_aux(conn_.get(), e.window, mask, &values);
+    {
+        owed_.restack = true;
+        if (client)
+            return;
+        xcb_configure_window_value_list_t values{ .sibling = data[1], .stack_mode = data[2] };
+        uint16_t mask = XCB_CONFIG_WINDOW_STACK_MODE | (values.sibling != XCB_NONE ? XCB_CONFIG_WINDOW_SIBLING : 0);
+        xcb_configure_window_aux(conn_.get(), e.window, mask, &values);
+    }
 }
 
 void WindowManager::handle_wm_moveresize(xcb_client_message_event_t const& e)
@@ -384,25 +414,6 @@ void WindowManager::handle_wm_moveresize(xcb_client_message_event_t const& e)
             geometry_coordinate(static_cast<int32_t>(e.data.data32[1])),
             static_cast<uint8_t>(e.data.data32[3])
         );
-}
-
-// Configure requests and properties
-
-void WindowManager::handle_configure_request(xcb_configure_request_event_t const& e)
-{
-    if (state_.find(e.window))
-    {
-        // Every processed request of a managed client gets one acknowledgement.
-        owed_.configure = e.window;
-        state_.configure_request(e.window, geometry_request(e.value_mask, e.x, e.y, e.width, e.height));
-        return;
-    }
-
-    // Unmanaged windows and fixtures are configured as requested.
-    xcb_configure_window_value_list_t values{ e.x, e.y, e.width, e.height, e.border_width, e.sibling, e.stack_mode };
-    xcb_configure_window_aux(conn_.get(), e.window, e.value_mask, &values);
-    if (e.value_mask & XCB_CONFIG_WINDOW_STACK_MODE)
-        owed_.restack = true;
 }
 
 } // namespace lwm
