@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <thread>
+#include <tuple>
 #include <vector>
 #include <xcb/xcb_icccm.h>
 #include <xcb/xtest.h>
@@ -14,47 +15,26 @@ using namespace lwm::test;
 
 namespace {
 
-
-bool is_active_window(X11Connection& conn, xcb_window_t expected)
-{
-    xcb_atom_t active = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    if (active == XCB_NONE)
-        return false;
-
-    auto value = get_window_property_window(conn.get(), conn.root(), active);
-    return value && *value == expected;
-}
-
 bool is_listed_above(X11Connection& conn, xcb_window_t upper, xcb_window_t lower)
 {
     xcb_atom_t stacking = intern_atom(conn.get(), "_NET_CLIENT_LIST_STACKING");
-    if (stacking == XCB_NONE)
-        return false;
-
     auto windows = get_window_property_windows(conn.get(), conn.root(), stacking);
     auto upper_it = std::ranges::find(windows, upper);
     auto lower_it = std::ranges::find(windows, lower);
     return upper_it != windows.end() && lower_it != windows.end() && upper_it > lower_it;
 }
 
-void clear_transient_for(X11Connection& conn, xcb_window_t window)
+// How many of the move and resize actions and the skip-taskbar and skip-pager states
+// a window has, which LWM gives floating utility and transient windows.
+int floating_traits(X11Connection& conn, xcb_window_t window)
 {
-    xcb_atom_t wm_transient_for = intern_atom(conn.get(), "WM_TRANSIENT_FOR");
-    if (wm_transient_for == XCB_NONE)
-        return;
-
-    xcb_delete_property(conn.get(), window, wm_transient_for);
-    xcb_flush(conn.get());
-}
-
-void set_wm_initial_state_and_urgency(X11Connection& conn, xcb_window_t window, uint32_t initial_state)
-{
-    constexpr uint32_t urgency_hint = 256;
-    xcb_icccm_wm_hints_t hints = {};
-    hints.flags = XCB_ICCCM_WM_HINT_STATE | urgency_hint;
-    hints.initial_state = initial_state;
-    xcb_icccm_set_wm_hints(conn.get(), window, &hints);
-    xcb_flush(conn.get());
+    auto actions = intern_atom(conn.get(), "_NET_WM_ALLOWED_ACTIONS");
+    int count = 0;
+    for (auto action : { "_NET_WM_ACTION_MOVE", "_NET_WM_ACTION_RESIZE" })
+        count += property_has_atom(conn.get(), window, actions, intern_atom(conn.get(), action));
+    for (auto state : { "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER" })
+        count += has_state(conn, window, state);
+    return count;
 }
 
 void set_wm_normal_hints(
@@ -76,199 +56,80 @@ void set_wm_normal_hints(
     xcb_flush(conn.get());
 }
 
-void set_wm_protocols_take_focus(X11Connection& conn, xcb_window_t window)
-{
-    xcb_atom_t wm_protocols = intern_atom(conn.get(), "WM_PROTOCOLS");
-    xcb_atom_t wm_take_focus = intern_atom(conn.get(), "WM_TAKE_FOCUS");
-    if (wm_protocols == XCB_NONE || wm_take_focus == XCB_NONE)
-        return;
+} // namespace
 
-    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, window, wm_protocols, XCB_ATOM_ATOM, 32, 1, &wm_take_focus);
-    xcb_flush(conn.get());
+TEST_CASE("Integration: _NET_WM_WINDOW_TYPE changes reclassify managed windows", "[integration][property][ewmh]")
+{
+    auto test_env = TestEnvironment::create();
+    auto& conn = test_env.conn;
+
+    xcb_window_t window = create_window(conn, 20, 20, 300, 200);
+    REQUIRE(map_until_active(conn, window));
+
+    xcb_window_t sibling = create_window(conn, 360, 20, 300, 200);
+    REQUIRE(map_until_active(conn, sibling));
+
+    auto initial_sibling_geometry = require_window_geometry(conn, sibling);
+    REQUIRE(floating_traits(conn, window) == 0);
+
+    set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_UTILITY"));
+    REQUIRE(wait_for_condition(
+        [&] { return floating_traits(conn, window) == 4 && has_state(conn, window, "_NET_WM_STATE_ABOVE"); }
+    ));
+    REQUIRE(wait_for_condition([&] { return get_window_geometry(conn, sibling) != initial_sibling_geometry; }));
+
+    set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL"));
+    REQUIRE(wait_for_condition(
+        [&] { return floating_traits(conn, window) == 0 && !has_state(conn, window, "_NET_WM_STATE_ABOVE"); }
+    ));
+    REQUIRE(wait_for_condition([&] { return get_window_geometry(conn, sibling) == initial_sibling_geometry; }));
 }
 
-void clear_wm_protocols(X11Connection& conn, xcb_window_t window)
+TEST_CASE(
+    "Integration: title and type changes reapply workspace rules",
+    "[integration][property][ewmh][title][rules][workspace][map]"
+)
 {
-    xcb_atom_t wm_protocols = intern_atom(conn.get(), "WM_PROTOCOLS");
-    if (wm_protocols == XCB_NONE)
-        return;
-
-    xcb_delete_property(conn.get(), window, wm_protocols);
-    xcb_flush(conn.get());
-}
-
-std::string title_rule_geometry_config()
-{
-    return R"(
-[workspaces]
-names = ["1"]
-
-[[rules]]
-match = { title = "micro" }
-apply = { floating = true, geometry = { width = 400, height = 240 } }
-)";
-}
-
-std::string title_rule_workspace_config()
-{
-    return R"(
+    auto trigger = GENERATE("title before map", "title change", "type change");
+    CAPTURE(trigger);
+    auto test_env = TestEnvironment::create(R"(
 [workspaces]
 names = ["one", "two"]
 
 [[rules]]
 match = { title = "move-me" }
 apply = { workspace = 1 }
-)";
-}
-
-std::string type_rule_workspace_config()
-{
-    return R"(
-[workspaces]
-names = ["one", "two"]
 
 [[rules]]
 match = { type = "utility" }
 apply = { workspace = 1 }
-)";
-}
-
-} // namespace
-
-TEST_CASE("Integration: _NET_WM_WINDOW_TYPE changes reclassify managed windows", "[integration][property][ewmh]")
-{
-    auto test_env = TestEnvironment::create();
-
+)");
     auto& conn = test_env.conn;
 
-    xcb_atom_t net_wm_allowed_actions = intern_atom(conn.get(), "_NET_WM_ALLOWED_ACTIONS");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
-    xcb_atom_t action_move = intern_atom(conn.get(), "_NET_WM_ACTION_MOVE");
-    xcb_atom_t action_resize = intern_atom(conn.get(), "_NET_WM_ACTION_RESIZE");
-    xcb_atom_t state_skip_taskbar = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_TASKBAR");
-    xcb_atom_t state_skip_pager = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_PAGER");
-    xcb_atom_t state_above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
-    xcb_atom_t type_utility = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_UTILITY");
-    xcb_atom_t type_normal = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL");
-    REQUIRE(net_wm_allowed_actions != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(action_move != XCB_NONE);
-    REQUIRE(action_resize != XCB_NONE);
-    REQUIRE(state_skip_taskbar != XCB_NONE);
-    REQUIRE(state_skip_pager != XCB_NONE);
-    REQUIRE(state_above != XCB_NONE);
-    REQUIRE(type_utility != XCB_NONE);
-    REQUIRE(type_normal != XCB_NONE);
-
-    xcb_window_t window = create_window(conn, 20, 20, 300, 200);
-    REQUIRE(map_until_active(conn, window, kTimeout));
-
-    xcb_window_t sibling = create_window(conn, 360, 20, 300, 200);
-    REQUIRE(map_until_active(conn, sibling, kTimeout));
-
-    auto initial_window_geometry = get_window_geometry(conn, window);
-    auto initial_sibling_geometry = get_window_geometry(conn, sibling);
-    REQUIRE(initial_window_geometry.has_value());
-    REQUIRE(initial_sibling_geometry.has_value());
-
-    REQUIRE_FALSE(property_has_atom(conn.get(), window, net_wm_allowed_actions, action_move));
-    REQUIRE_FALSE(property_has_atom(conn.get(), window, net_wm_allowed_actions, action_resize));
-
-    set_window_type(conn, window, type_utility);
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), window, net_wm_allowed_actions, action_move); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), window, net_wm_allowed_actions, action_resize); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), window, net_wm_state, state_skip_taskbar); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), window, net_wm_state, state_skip_pager); },
-        kTimeout
-    ));
-    REQUIRE(
-        wait_for_condition([&]() { return property_has_atom(conn.get(), window, net_wm_state, state_above); }, kTimeout)
-    );
-    REQUIRE(wait_for_condition(
-        [&]()
-        {
-            auto sibling_geometry = get_window_geometry(conn, sibling);
-            return sibling_geometry.has_value() && *sibling_geometry != *initial_sibling_geometry;
-        },
-        kTimeout
-    ));
-
-    set_window_type(conn, window, type_normal);
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), window, net_wm_allowed_actions, action_move); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), window, net_wm_allowed_actions, action_resize); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), window, net_wm_state, state_skip_taskbar); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), window, net_wm_state, state_skip_pager); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), window, net_wm_state, state_above); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]()
-        {
-            auto sibling_geometry = get_window_geometry(conn, sibling);
-            return sibling_geometry.has_value() && *sibling_geometry == *initial_sibling_geometry;
-        },
-        kTimeout
-    ));
-
-    destroy_window(conn, sibling);
-    destroy_window(conn, window);
-}
-
-TEST_CASE(
-    "Integration: _NET_WM_WINDOW_TYPE changes reapply type-based workspace rules",
-    "[integration][property][ewmh][rules][workspace]"
-)
-{
-    auto test_env = TestEnvironment::create(type_rule_workspace_config());
-
-    auto& conn = test_env.conn;
-
-    xcb_atom_t type_utility = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_UTILITY");
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    REQUIRE(type_utility != XCB_NONE);
-    REQUIRE(net_current_desktop != XCB_NONE);
-    REQUIRE(net_wm_desktop != XCB_NONE);
 
     xcb_window_t fallback = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, fallback, kTimeout));
+    REQUIRE(map_until_active(conn, fallback));
 
     xcb_window_t window = create_window(conn, 60, 60, 220, 160);
-    REQUIRE(map_until_active(conn, window, kTimeout));
-    REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 0, kTimeout));
+    if (std::string_view(trigger) == "title before map")
+        set_window_title(conn, window, "move-me");
+    map_window(conn, window);
+    if (std::string_view(trigger) != "title before map")
+    {
+        REQUIRE(wait_for_active_window(conn, window));
+        REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 0));
+        if (std::string_view(trigger) == "title change")
+            set_window_title(conn, window, "move-me");
+        else
+            set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_UTILITY"));
+    }
 
-    set_window_type(conn, window, type_utility);
-
-    REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 1, kTimeout));
-    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 0, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return is_hidden(conn, window); }, kTimeout));
-    REQUIRE(wait_for_active_window(conn, fallback, kTimeout));
-
-    destroy_window(conn, window);
-    destroy_window(conn, fallback);
+    REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 1));
+    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 0));
+    REQUIRE(wait_for_condition([&]() { return is_hidden(conn, window); }));
+    REQUIRE(wait_for_active_window(conn, fallback));
 }
 
 TEST_CASE(
@@ -277,156 +138,69 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_allowed_actions = intern_atom(conn.get(), "_NET_WM_ALLOWED_ACTIONS");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t action_move = intern_atom(conn.get(), "_NET_WM_ACTION_MOVE");
     xcb_atom_t action_resize = intern_atom(conn.get(), "_NET_WM_ACTION_RESIZE");
-    xcb_atom_t state_above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
-    xcb_atom_t state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
-    xcb_atom_t type_dialog = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
-    REQUIRE(net_wm_allowed_actions != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(action_move != XCB_NONE);
-    REQUIRE(action_resize != XCB_NONE);
-    REQUIRE(state_above != XCB_NONE);
-    REQUIRE(state_fullscreen != XCB_NONE);
-    REQUIRE(type_dialog != XCB_NONE);
 
     xcb_window_t window = create_window(conn, 20, 20, 320, 220);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
 
-    send_client_message(conn, window, net_wm_state, 1, state_above, 0, 0, 0);
-    REQUIRE(
-        wait_for_condition([&]() { return property_has_atom(conn.get(), window, net_wm_state, state_above); }, kTimeout)
-    );
+    request_state(conn, window, StateAction::add, "_NET_WM_STATE_ABOVE");
+    REQUIRE(wait_for_state(conn, window, "_NET_WM_STATE_ABOVE"));
 
-    send_client_message(conn, window, net_wm_state, 1, state_fullscreen, 0, 0, 0);
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), window, net_wm_state, state_fullscreen); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), window, net_wm_state, state_above); },
-        kTimeout
-    ));
+    request_state(conn, window, StateAction::add, "_NET_WM_STATE_FULLSCREEN");
+    REQUIRE(wait_for_state(conn, window, "_NET_WM_STATE_FULLSCREEN"));
+    REQUIRE(wait_for_state(conn, window, "_NET_WM_STATE_ABOVE", false));
 
     REQUIRE_FALSE(property_has_atom(conn.get(), window, net_wm_allowed_actions, action_move));
     REQUIRE_FALSE(property_has_atom(conn.get(), window, net_wm_allowed_actions, action_resize));
 
-    set_window_type(conn, window, type_dialog);
+    set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     REQUIRE(wait_for_condition(
         [&]()
         {
             return property_has_atom(conn.get(), window, net_wm_allowed_actions, action_move)
                 && property_has_atom(conn.get(), window, net_wm_allowed_actions, action_resize)
-                && property_has_atom(conn.get(), window, net_wm_state, state_fullscreen)
-                && !property_has_atom(conn.get(), window, net_wm_state, state_above);
-        },
-        kTimeout
+                && has_state(conn, window, "_NET_WM_STATE_FULLSCREEN")
+                && !has_state(conn, window, "_NET_WM_STATE_ABOVE");
+        }
     ));
-
-    destroy_window(conn, window);
 }
 
 TEST_CASE("Integration: WM_TRANSIENT_FOR changes reclassify managed windows", "[integration][property][transient]")
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
 
-    xcb_atom_t net_wm_allowed_actions = intern_atom(conn.get(), "_NET_WM_ALLOWED_ACTIONS");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
-    xcb_atom_t action_move = intern_atom(conn.get(), "_NET_WM_ACTION_MOVE");
-    xcb_atom_t action_resize = intern_atom(conn.get(), "_NET_WM_ACTION_RESIZE");
-    xcb_atom_t state_skip_taskbar = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_TASKBAR");
-    xcb_atom_t state_skip_pager = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_PAGER");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
-    REQUIRE(net_wm_allowed_actions != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(action_move != XCB_NONE);
-    REQUIRE(action_resize != XCB_NONE);
-    REQUIRE(state_skip_taskbar != XCB_NONE);
-    REQUIRE(state_skip_pager != XCB_NONE);
-    REQUIRE(net_wm_desktop != XCB_NONE);
-    REQUIRE(net_current_desktop != XCB_NONE);
 
     xcb_window_t parent = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, parent, kTimeout));
+    REQUIRE(map_until_active(conn, parent));
 
     xcb_window_t child = create_window(conn, 60, 60, 220, 160);
-    REQUIRE(map_until_active(conn, child, kTimeout));
+    REQUIRE(map_until_active(conn, child));
 
-    auto initial_parent_geometry = get_window_geometry(conn, parent);
-    REQUIRE(initial_parent_geometry.has_value());
+    auto initial_parent_geometry = require_window_geometry(conn, parent);
 
     send_client_message(conn, child, net_wm_desktop, 1);
-    REQUIRE(wait_for_property_cardinal(conn.get(), child, net_wm_desktop, 1, kTimeout));
+    REQUIRE(wait_for_property_cardinal(conn.get(), child, net_wm_desktop, 1));
     send_client_message(conn, conn.root(), net_current_desktop, 0);
-    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 0, kTimeout));
+    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 0));
 
-    REQUIRE_FALSE(property_has_atom(conn.get(), child, net_wm_allowed_actions, action_move));
-    REQUIRE_FALSE(property_has_atom(conn.get(), child, net_wm_state, state_skip_taskbar));
+    REQUIRE(floating_traits(conn, child) == 0);
 
     set_transient_for(conn, child, parent);
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), child, net_wm_allowed_actions, action_move); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), child, net_wm_allowed_actions, action_resize); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), child, net_wm_state, state_skip_taskbar); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return property_has_atom(conn.get(), child, net_wm_state, state_skip_pager); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_property_cardinal(conn.get(), child, net_wm_desktop, 0, kTimeout));
-    REQUIRE(wait_for_condition(
-        [&]()
-        {
-            auto parent_geometry = get_window_geometry(conn, parent);
-            return parent_geometry.has_value() && *parent_geometry != *initial_parent_geometry;
-        },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, child, parent); }, kTimeout));
+    REQUIRE(wait_for_condition([&] { return floating_traits(conn, child) == 4; }));
+    REQUIRE(wait_for_property_cardinal(conn.get(), child, net_wm_desktop, 0));
+    REQUIRE(wait_for_condition([&] { return get_window_geometry(conn, parent) != initial_parent_geometry; }));
+    REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, child, parent); }));
 
-    clear_transient_for(conn, child);
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), child, net_wm_allowed_actions, action_move); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), child, net_wm_allowed_actions, action_resize); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), child, net_wm_state, state_skip_taskbar); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]() { return !property_has_atom(conn.get(), child, net_wm_state, state_skip_pager); },
-        kTimeout
-    ));
-    REQUIRE(wait_for_condition(
-        [&]()
-        {
-            auto parent_geometry = get_window_geometry(conn, parent);
-            return parent_geometry.has_value() && *parent_geometry == *initial_parent_geometry;
-        },
-        kTimeout
-    ));
-
-    destroy_window(conn, child);
-    destroy_window(conn, parent);
+    set_property(conn, child, "WM_TRANSIENT_FOR", XCB_ATOM_WINDOW, { });
+    REQUIRE(wait_for_condition([&] { return floating_traits(conn, child) == 0; }));
+    REQUIRE(wait_for_condition([&] { return get_window_geometry(conn, parent) == initial_parent_geometry; }));
 }
 
 TEST_CASE(
@@ -435,33 +209,29 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
 
     xcb_atom_t type_dialog = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    REQUIRE(type_dialog != XCB_NONE);
-    REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t parent = create_window(conn, 10, 10, 260, 180);
     set_window_type(conn, parent, type_dialog);
-    REQUIRE(map_until_active(conn, parent, kTimeout));
+    map_window(conn, parent);
+    REQUIRE(wait_for_active_window(conn, parent));
 
     xcb_window_t child = create_window(conn, 60, 60, 220, 160);
     set_window_type(conn, child, type_dialog);
-    REQUIRE(map_until_active(conn, child, kTimeout));
+    map_window(conn, child);
+    REQUIRE(wait_for_active_window(conn, child));
 
     send_client_message(conn, parent, net_active_window, 2, XCB_CURRENT_TIME, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, parent, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, parent, child); }, kTimeout));
+    REQUIRE(wait_for_active_window(conn, parent));
+    REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, parent, child); }));
 
     set_transient_for(conn, child, parent);
 
-    REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, child, parent); }, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return is_listed_above(conn, child, parent); }, kTimeout));
-
-    destroy_window(conn, child);
-    destroy_window(conn, parent);
+    REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, child, parent); }));
+    REQUIRE(wait_for_condition([&]() { return is_listed_above(conn, child, parent); }));
 }
 
 TEST_CASE(
@@ -470,116 +240,69 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    xcb_atom_t net_wm_user_time = intern_atom(conn.get(), "_NET_WM_USER_TIME");
-    xcb_atom_t net_wm_user_time_window = intern_atom(conn.get(), "_NET_WM_USER_TIME_WINDOW");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
-    xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
-    REQUIRE(net_active_window != XCB_NONE);
-    REQUIRE(net_wm_user_time != XCB_NONE);
-    REQUIRE(net_wm_user_time_window != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(net_wm_state_demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
     xcb_window_t helper1 = create_window(conn, -1000, -1000, 1, 1);
     // The root may also hold an application's user time.
     xcb_window_t helper2 = GENERATE(true, false) ? create_window(conn, -1001, -1001, 1, 1) : conn.root();
 
     uint32_t initial_user_time = 100;
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        helper1,
-        net_wm_user_time,
-        XCB_ATOM_CARDINAL,
-        32,
-        1,
-        &initial_user_time
-    );
+    set_property(conn, helper1, "_NET_WM_USER_TIME", XCB_ATOM_CARDINAL, { &initial_user_time, 1 });
 
     xcb_window_t w2 = create_window(conn, 60, 60, 220, 160);
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        w2,
-        net_wm_user_time_window,
-        XCB_ATOM_WINDOW,
-        32,
-        1,
-        &helper1
-    );
-    xcb_flush(conn.get());
+    set_property(conn, w2, "_NET_WM_USER_TIME_WINDOW", XCB_ATOM_WINDOW, { &helper1, 1 });
 
-    REQUIRE(map_until_active(conn, w2, kTimeout));
+    map_window(conn, w2);
+    REQUIRE(wait_for_active_window(conn, w2));
 
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        w2,
-        net_wm_user_time_window,
-        XCB_ATOM_WINDOW,
-        32,
-        1,
-        &helper2
-    );
-    xcb_flush(conn.get());
-
+    set_property(conn, w2, "_NET_WM_USER_TIME_WINDOW", XCB_ATOM_WINDOW, { &helper2, 1 });
     uint32_t updated_user_time = 2000;
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        helper2,
-        net_wm_user_time,
-        XCB_ATOM_CARDINAL,
-        32,
-        1,
-        &updated_user_time
-    );
-    xcb_flush(conn.get());
+    set_property(conn, helper2, "_NET_WM_USER_TIME", XCB_ATOM_CARDINAL, { &updated_user_time, 1 });
     observe_title_after_events(conn, w2);
     send_client_message(conn, w1, net_active_window, 1, 1500, 0, 0, 0);
     // Attention is an observable consequence of rejection, not a preexisting state.
-    REQUIRE(wait_for_condition([&] { return has_state(conn, w1, net_wm_state_demands_attention); }, kTimeout));
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(wait_for_state(conn, w1, "_NET_WM_STATE_DEMANDS_ATTENTION"));
+    REQUIRE(wait_for_active_window(conn, w2));
     send_client_message(conn, w1, net_active_window, 1, 2500, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
-    REQUIRE(wait_for_condition([&] { return !has_state(conn, w1, net_wm_state_demands_attention); }, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
-    if (helper2 != conn.root())
-        destroy_window(conn, helper2);
-    else
-        xcb_delete_property(conn.get(), helper2, net_wm_user_time);
-    destroy_window(conn, helper1);
+    REQUIRE(wait_for_active_window(conn, w1));
+    REQUIRE(wait_for_state(conn, w1, "_NET_WM_STATE_DEMANDS_ATTENTION", false));
+    // The root's user time outlives this test's WM.
+    if (helper2 == conn.root())
+        set_property(conn, conn.root(), "_NET_WM_USER_TIME", XCB_ATOM_CARDINAL, { });
 }
 
 TEST_CASE(
-    "Integration: WM_HINTS.input changes can revoke focus eligibility",
-    "[integration][property][focus][wm_hints]"
+    "Integration: WM_HINTS.input and WM_PROTOCOLS changes can revoke focus eligibility",
+    "[integration][property][focus][wm_hints][wm_protocols]"
 )
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
 
-    xcb_window_t w1 = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    xcb_window_t fallback = create_window(conn, 10, 10, 220, 160);
+    REQUIRE(map_until_active(conn, fallback));
 
-    xcb_window_t w2 = create_window(conn, 60, 60, 220, 160);
-    REQUIRE(map_until_active(conn, w2, kTimeout));
-
-    set_wm_hints(conn, w2, false);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
+    xcb_window_t window = create_window(conn, 60, 60, 220, 160);
+    SECTION("Input hint withdrawn from an active window")
+    {
+        map_window(conn, window);
+        REQUIRE(wait_for_active_window(conn, window));
+        set_wm_hints(conn, window, false);
+    }
+    SECTION("WM_TAKE_FOCUS withdrawn from an active window without input")
+    {
+        set_wm_hints(conn, window, false);
+        set_atoms(conn, window, "WM_PROTOCOLS", { intern_atom(conn.get(), "WM_TAKE_FOCUS") });
+        map_window(conn, window);
+        REQUIRE(wait_for_active_window(conn, window));
+        set_atoms(conn, window, "WM_PROTOCOLS", { });
+    }
+    REQUIRE(wait_for_active_window(conn, fallback));
 }
 
 TEST_CASE(
@@ -588,43 +311,29 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
     xcb_atom_t wm_state = intern_atom(conn.get(), "WM_STATE");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
-    xcb_atom_t net_wm_state_hidden = intern_atom(conn.get(), "_NET_WM_STATE_HIDDEN");
-    REQUIRE(wm_state != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(net_wm_state_hidden != XCB_NONE);
-
     xcb_window_t window = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    auto stashed = [&]
+    {
+        return get_wm_state(conn, window, wm_state) == XCB_ICCCM_WM_STATE_ICONIC
+            && has_state(conn, window, "_NET_WM_STATE_HIDDEN") && is_hidden(conn, window);
+    };
+
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
     REQUIRE(get_wm_state(conn, window, wm_state) == XCB_ICCCM_WM_STATE_NORMAL);
 
     ipc_ok("scratchpad stash");
-    REQUIRE(wait_for_condition(
-        [&]()
-        {
-            return get_wm_state(conn, window, wm_state) == XCB_ICCCM_WM_STATE_ICONIC
-                && property_has_atom(conn.get(), window, net_wm_state, net_wm_state_hidden)
-                && is_hidden(conn, window);
-        },
-        kTimeout
-    ));
+    REQUIRE(wait_for_condition(stashed));
 
-    set_wm_initial_state_and_urgency(conn, window, XCB_ICCCM_WM_STATE_NORMAL);
+    xcb_icccm_wm_hints_t hints{ };
+    hints.flags = XCB_ICCCM_WM_HINT_STATE | XCB_ICCCM_WM_HINT_X_URGENCY;
+    hints.initial_state = XCB_ICCCM_WM_STATE_NORMAL;
+    xcb_icccm_set_wm_hints(conn.get(), window, &hints);
+    xcb_flush(conn.get());
     observe_title_after_events(conn, window);
-    REQUIRE(wait_for_condition(
-        [&]()
-        {
-            return get_wm_state(conn, window, wm_state) == XCB_ICCCM_WM_STATE_ICONIC
-                && property_has_atom(conn.get(), window, net_wm_state, net_wm_state_hidden)
-                && is_hidden(conn, window);
-        },
-        kTimeout
-    ));
-
-    destroy_window(conn, window);
+    REQUIRE(wait_for_condition(stashed));
 }
 
 TEST_CASE(
@@ -633,14 +342,13 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
     xcb_atom_t dialog = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
-    REQUIRE(dialog != XCB_NONE);
 
     xcb_window_t window = create_window(conn, 10, 10, 220, 160);
     set_window_type(conn, window, dialog);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
 
     set_wm_normal_hints(conn, window, 140, 120, 410, 260);
     REQUIRE(wait_for_window_geometry(conn, window, 140, 120, 410, 260));
@@ -656,7 +364,7 @@ TEST_CASE(
     ));
 
     set_window_desktop(conn, window, 0);
-    REQUIRE(wait_for_property_cardinal(conn.get(), window, intern_atom(conn.get(), "_NET_WM_DESKTOP"), 0, kTimeout));
+    REQUIRE(wait_for_property_cardinal(conn.get(), window, intern_atom(conn.get(), "_NET_WM_DESKTOP"), 0));
 
     set_wm_normal_hints(conn, window, 2000, 100, 410, 260);
     REQUIRE(wait_for_window_geometry(
@@ -667,8 +375,6 @@ TEST_CASE(
         410,
         260
     ));
-
-    destroy_window(conn, window);
 }
 
 TEST_CASE(
@@ -677,20 +383,15 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
     xcb_atom_t dialog = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
-    xcb_atom_t maximized_horz = intern_atom(conn.get(), "_NET_WM_STATE_MAXIMIZED_HORZ");
-    xcb_atom_t maximized_vert = intern_atom(conn.get(), "_NET_WM_STATE_MAXIMIZED_VERT");
-    xcb_atom_t fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
-    REQUIRE(dialog != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(maximized_horz != XCB_NONE);
-    REQUIRE(maximized_vert != XCB_NONE);
-    REQUIRE(fullscreen != XCB_NONE);
 
     xcb_window_t window = create_window(conn, 100, 90, 320, 220);
+    auto maximized = [&]
+    {
+        return has_state(conn, window, "_NET_WM_STATE_MAXIMIZED_HORZ")
+            && has_state(conn, window, "_NET_WM_STATE_MAXIMIZED_VERT");
+    };
     // Maximize fills the workarea with the frame; fullscreen has no border.
     auto require_realized_state_geometry = [&](uint16_t border)
     {
@@ -706,124 +407,57 @@ TEST_CASE(
 
     set_window_type(conn, window, dialog);
     set_wm_normal_hints(conn, window, 100, 90, 320, 220);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
     REQUIRE(wait_for_window_geometry(conn, window, 100, 90, 320, 220));
 
-    send_client_message(conn, window, net_wm_state, 1, maximized_horz, maximized_vert);
-    REQUIRE(wait_for_condition(
-        [&]()
-        {
-            return property_has_atom(conn.get(), window, net_wm_state, maximized_horz)
-                && property_has_atom(conn.get(), window, net_wm_state, maximized_vert);
-        },
-        kTimeout
-    ));
+    request_state(conn, window, StateAction::add, "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT");
+    REQUIRE(wait_for_condition(maximized));
     require_realized_state_geometry(2);
 
     set_wm_normal_hints(conn, window, 140, 120, 410, 260);
     require_realized_state_geometry(2);
-    REQUIRE(property_has_atom(conn.get(), window, net_wm_state, maximized_horz));
-    REQUIRE(property_has_atom(conn.get(), window, net_wm_state, maximized_vert));
+    REQUIRE(maximized());
 
-    send_client_message(conn, window, net_wm_state, 0, maximized_horz, maximized_vert);
+    request_state(conn, window, StateAction::remove, "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT");
     REQUIRE(wait_for_window_geometry(conn, window, 140, 120, 410, 260));
 
-    send_client_message(conn, window, net_wm_state, 1, fullscreen);
-    REQUIRE(
-        wait_for_condition([&]() { return property_has_atom(conn.get(), window, net_wm_state, fullscreen); }, kTimeout)
-    );
+    request_state(conn, window, StateAction::add, "_NET_WM_STATE_FULLSCREEN");
+    REQUIRE(wait_for_state(conn, window, "_NET_WM_STATE_FULLSCREEN"));
     require_realized_state_geometry(0);
 
     set_wm_normal_hints(conn, window, 180, 150, 430, 290);
     require_realized_state_geometry(0);
-    REQUIRE(property_has_atom(conn.get(), window, net_wm_state, fullscreen));
+    REQUIRE(has_state(conn, window, "_NET_WM_STATE_FULLSCREEN"));
 
-    send_client_message(conn, window, net_wm_state, 0, fullscreen);
+    request_state(conn, window, StateAction::remove, "_NET_WM_STATE_FULLSCREEN");
     REQUIRE(wait_for_window_geometry(conn, window, 180, 150, 430, 290));
-
-    destroy_window(conn, window);
 }
 
 TEST_CASE(
-    "Integration: WM_PROTOCOLS changes can revoke active focus eligibility",
-    "[integration][property][focus][wm_protocols]"
-)
-{
-    auto test_env = TestEnvironment::create();
-
-    auto& conn = test_env.conn;
-
-    xcb_window_t fallback = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, fallback, kTimeout));
-
-    xcb_window_t window = create_window(conn, 60, 60, 220, 160);
-    set_wm_hints(conn, window, false);
-    set_wm_protocols_take_focus(conn, window);
-    REQUIRE(map_until_active(conn, window, kTimeout));
-
-    clear_wm_protocols(conn, window);
-
-    REQUIRE(wait_for_active_window(conn, fallback, kTimeout));
-
-    destroy_window(conn, window);
-    destroy_window(conn, fallback);
-}
-
-TEST_CASE(
-    "Integration: title rule geometry applies when title matches before map",
+    "Integration: title rule geometry applies before map and on WM_NAME changes",
     "[integration][property][title][rules][map]"
 )
 {
-    auto test_env = TestEnvironment::create(title_rule_geometry_config());
+    bool before_map = GENERATE(true, false);
+    CAPTURE(before_map);
+    auto test_env = TestEnvironment::create(R"(
+[workspaces]
+names = ["1"]
 
+[[rules]]
+match = { title = "micro" }
+apply = { floating = true, geometry = { width = 400, height = 240 } }
+)");
     auto& conn = test_env.conn;
 
     xcb_window_t window = create_window(conn, 60, 60, 220, 160);
-    set_window_title(conn, window, "micro");
-    REQUIRE(map_until_active(conn, window, kTimeout));
-
-    REQUIRE(wait_for_window_geometry(conn, window, 438, 238, 400, 240));
-
-    destroy_window(conn, window);
-}
-
-TEST_CASE(
-    "Integration: title rule workspace applies when title matches before map",
-    "[integration][property][title][rules][workspace][map]"
-)
-{
-    auto test_env = TestEnvironment::create(title_rule_workspace_config());
-
-    auto& conn = test_env.conn;
-
-    xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
-    xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    REQUIRE(net_current_desktop != XCB_NONE);
-    REQUIRE(net_wm_desktop != XCB_NONE);
-
-    xcb_window_t window = create_window(conn, 60, 60, 220, 160);
-    set_window_title(conn, window, "move-me");
+    if (before_map)
+        set_window_title(conn, window, "micro");
     map_window(conn, window);
-
-    REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 1, kTimeout));
-    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 0, kTimeout));
-
-    destroy_window(conn, window);
-}
-
-TEST_CASE(
-    "Integration: WM_NAME changes reapply title rule geometry for managed windows",
-    "[integration][property][title][rules]"
-)
-{
-    auto test_env = TestEnvironment::create(title_rule_geometry_config());
-
-    auto& conn = test_env.conn;
-
-    xcb_window_t window = create_window(conn, 60, 60, 220, 160);
-    REQUIRE(map_until_active(conn, window, kTimeout));
-
-    set_window_title(conn, window, "micro");
+    REQUIRE(wait_for_active_window(conn, window));
+    if (!before_map)
+        set_window_title(conn, window, "micro");
     REQUIRE(wait_for_window_geometry(conn, window, 438, 238, 400, 240));
 
     // A later application request supersedes the rule, even on its first attempt.
@@ -837,65 +471,24 @@ TEST_CASE(
     xcb_flush(conn.get());
 
     REQUIRE(wait_for_window_geometry(conn, window, 60, 60, 220, 160));
-
-    destroy_window(conn, window);
-}
-
-TEST_CASE(
-    "Integration: WM_NAME changes reapply title rule workspace for managed windows",
-    "[integration][property][title][rules][workspace]"
-)
-{
-    auto test_env = TestEnvironment::create(title_rule_workspace_config());
-
-    auto& conn = test_env.conn;
-
-    xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
-    xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    REQUIRE(net_current_desktop != XCB_NONE);
-    REQUIRE(net_wm_desktop != XCB_NONE);
-
-    xcb_window_t fallback = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, fallback, kTimeout));
-
-    xcb_window_t window = create_window(conn, 60, 60, 220, 160);
-    REQUIRE(map_until_active(conn, window, kTimeout));
-    REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 0, kTimeout));
-
-    set_window_title(conn, window, "move-me");
-
-    REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 1, kTimeout));
-    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 0, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return is_hidden(conn, window); }, kTimeout));
-    REQUIRE(wait_for_active_window(conn, fallback, kTimeout));
-
-    destroy_window(conn, window);
-    destroy_window(conn, fallback);
 }
 
 TEST_CASE("Integration: _NET_SUPPORTED does not overclaim visible-name atoms", "[integration][ewmh][root]")
 {
     auto test_env = TestEnvironment::create();
-
     auto& conn = test_env.conn;
 
     xcb_atom_t net_supported = intern_atom(conn.get(), "_NET_SUPPORTED");
-    xcb_atom_t net_wm_visible_name = intern_atom(conn.get(), "_NET_WM_VISIBLE_NAME");
-    xcb_atom_t net_wm_visible_icon_name = intern_atom(conn.get(), "_NET_WM_VISIBLE_ICON_NAME");
-    REQUIRE(net_supported != XCB_NONE);
-    REQUIRE(net_wm_visible_name != XCB_NONE);
-    REQUIRE(net_wm_visible_icon_name != XCB_NONE);
-
-    REQUIRE_FALSE(property_has_atom(conn.get(), conn.root(), net_supported, net_wm_visible_name));
-    REQUIRE_FALSE(property_has_atom(conn.get(), conn.root(), net_supported, net_wm_visible_icon_name));
-
     xcb_window_t window = create_window(conn, 20, 20, 300, 200);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
 
-    REQUIRE_FALSE(get_window_property_string(conn.get(), window, net_wm_visible_name).has_value());
-    REQUIRE_FALSE(get_window_property_string(conn.get(), window, net_wm_visible_icon_name).has_value());
-
-    destroy_window(conn, window);
+    for (auto name : { "_NET_WM_VISIBLE_NAME", "_NET_WM_VISIBLE_ICON_NAME" })
+    {
+        CAPTURE(name);
+        auto atom = intern_atom(conn.get(), name);
+        REQUIRE_FALSE(property_has_atom(conn.get(), conn.root(), net_supported, atom));
+        REQUIRE_FALSE(get_window_property_string(conn.get(), window, atom).has_value());
+    }
 }
 
 TEST_CASE("Integration: rules apply explicit actions without undo on match removal", "[integration][rules][map]")
@@ -914,7 +507,6 @@ apply = { borderless = true, sticky = false, fullscreen = false, layer = "normal
         + (floating ? "true" : "false") + " }\n";
     auto test_env = TestEnvironment::create(config);
     auto& conn = test_env.conn;
-    auto state = intern_atom(conn.get(), "_NET_WM_STATE");
     std::vector<xcb_atom_t> requested;
     for (auto name : { "_NET_WM_STATE_STICKY",
                        "_NET_WM_STATE_FULLSCREEN",
@@ -925,20 +517,12 @@ apply = { borderless = true, sticky = false, fullscreen = false, layer = "normal
 
     auto window = create_window(conn, 60, 60, 220, 160);
     set_window_title(conn, window, "ruled");
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        window,
-        state,
-        XCB_ATOM_ATOM,
-        32,
-        requested.size(),
-        requested.data()
-    );
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    set_atoms(conn, window, "_NET_WM_STATE", requested);
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
     auto correct_state = [&]()
     {
-        auto atoms = read_property32(conn.get(), window, state, XCB_ATOM_ATOM);
+        auto atoms = read_property32(conn.get(), window, intern_atom(conn.get(), "_NET_WM_STATE"), XCB_ATOM_ATOM);
         REQUIRE(atoms);
         return get_window_border_width(conn, window) == 0
             && std::ranges::none_of(
@@ -946,13 +530,12 @@ apply = { borderless = true, sticky = false, fullscreen = false, layer = "normal
                    [&](auto atom) { return std::ranges::find(*atoms, atom) != atoms->end(); }
             );
     };
-    REQUIRE(wait_for_condition(correct_state, kTimeout));
+    REQUIRE(wait_for_condition(correct_state));
     // Losing a match does not undo its previous actions.
     observe_title_after_events(conn, window);
     REQUIRE(correct_state());
     set_window_title(conn, window, "ruled");
-    REQUIRE(wait_for_condition(correct_state, kTimeout));
-    destroy_window(conn, window);
+    REQUIRE(wait_for_condition(correct_state));
 }
 
 TEST_CASE("Integration: rule reload preserves unspecified effective state", "[integration][rules][reload]")
@@ -963,19 +546,14 @@ apply = { floating = true, borderless = true, layer = "below", sticky = true, sk
 )");
     auto& conn = test_env.conn;
     auto window = create_window(conn, 60, 60, 220, 160);
-    REQUIRE(map_until_active(conn, window, kTimeout));
-    auto state = intern_atom(conn.get(), "_NET_WM_STATE");
-    auto taskbar = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_TASKBAR");
-    REQUIRE(property_has_atom(conn.get(), window, state, taskbar));
+    REQUIRE(map_until_active(conn, window));
+    REQUIRE(has_state(conn, window, "_NET_WM_STATE_SKIP_TASKBAR"));
     REQUIRE(test_env.wm.write_config("[[rules]]\napply = { skip_taskbar = false }\n"));
-    auto reload = run_lwmctl(test_env.wm, { "config", "reload" });
-    REQUIRE(reload.has_value());
-    REQUIRE(reload->exit_code == 0);
-    REQUIRE_FALSE(property_has_atom(conn.get(), window, state, taskbar));
+    ipc_ok("config reload");
+    REQUIRE_FALSE(has_state(conn, window, "_NET_WM_STATE_SKIP_TASKBAR"));
     for (auto name : { "_NET_WM_STATE_STICKY", "_NET_WM_STATE_BELOW", "_NET_WM_STATE_SKIP_PAGER" })
-        REQUIRE(property_has_atom(conn.get(), window, state, intern_atom(conn.get(), name)));
+        REQUIRE(has_state(conn, window, name));
     REQUIRE(get_window_border_width(conn, window) == 0);
-    destroy_window(conn, window);
 }
 
 TEST_CASE(
@@ -991,17 +569,14 @@ apply = { floating = true, borderless = true }
     auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 300, 200);
     set_window_wm_class(conn, window, "test", "TileNow");
-    REQUIRE(map_until_active(conn, window, kTimeout));
-    auto kind = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
     set_window_wm_class(conn, window, "test", "FloatNow");
-    REQUIRE(
-        wait_for_condition([&] { return get_window_property_string(conn.get(), window, kind) == "floating"; }, kTimeout)
-    );
+    REQUIRE(wait_for_window_class(conn, window, "floating"));
     set_window_wm_class(conn, window, "test", "TileNow");
     observe_title_after_events(conn, window);
-    CHECK(get_window_property_string(conn.get(), window, kind) == "floating");
+    CHECK(window_class(conn, window) == "floating");
     CHECK(get_window_border_width(conn, window) == 0);
-    destroy_window(conn, window);
 }
 
 // Frames saturate at the X11 extent; the window inside keeps the default border.
@@ -1017,35 +592,24 @@ apply = { floating = true }
     auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 300, 200);
     set_window_wm_class(conn, window, "test", "HugeHints");
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
     // Initial hint sizes are obsolete; runtime hints resize.
-    set_wm_normal_hints(conn, window, 10, 10, 65536, 32);
-    REQUIRE(wait_for_condition(
-        [&]
-        {
-            auto g = get_window_geometry(conn, window);
-            return g && g->height == 32;
-        },
-        kTimeout
-    ));
-    auto geometry = get_window_geometry(conn, window);
-    REQUIRE(geometry);
-    CHECK(geometry->width == kWidestFramedWindow);
-    CHECK(geometry->height == 32);
-    set_wm_normal_hints(conn, window, 20, 20, 65537, 33);
-    REQUIRE(wait_for_condition(
-        [&]
-        {
-            auto g = get_window_geometry(conn, window);
-            return g && g->height == 33;
-        },
-        kTimeout
-    ));
-    geometry = get_window_geometry(conn, window);
-    REQUIRE(geometry);
-    CHECK(geometry->width == kWidestFramedWindow);
-    CHECK(geometry->height == 33);
-    destroy_window(conn, window);
+    for (auto [at, width, height] : {
+             std::tuple{ 10, 65536u, 32 },
+             std::tuple{ 20, 65537u, 33 }
+    })
+    {
+        set_wm_normal_hints(conn, window, at, at, width, height);
+        REQUIRE(wait_for_condition(
+            [&]
+            {
+                auto g = get_window_geometry(conn, window);
+                return g && g->height == height;
+            }
+        ));
+        CHECK(require_window_geometry(conn, window).width == kWidestFramedWindow);
+    }
 }
 
 TEST_CASE("Integration: moveresize messages saturate geometry instead of wrapping", "[integration][bounds]")
@@ -1054,9 +618,9 @@ TEST_CASE("Integration: moveresize messages saturate geometry instead of wrappin
     auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 300, 40);
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
     auto atom = intern_atom(conn.get(), "_NET_MOVERESIZE_WINDOW");
-    REQUIRE(atom != XCB_NONE);
     auto resize = [&](uint32_t width, uint32_t height, uint16_t expected_width)
     {
         send_client_message(conn, window, atom, (1u << 10) | (1u << 11), 0, 0, width, height);
@@ -1065,8 +629,7 @@ TEST_CASE("Integration: moveresize messages saturate geometry instead of wrappin
             {
                 auto geometry = get_window_geometry(conn, window);
                 return geometry && geometry->width == expected_width && geometry->height == height;
-            },
-            kTimeout
+            }
         ));
     };
     resize(65536, 41, kWidestFramedWindow);
@@ -1078,35 +641,29 @@ TEST_CASE("Integration: moveresize messages saturate geometry instead of wrappin
         {
             auto geometry = get_window_geometry(conn, window);
             return geometry && geometry->x == -32768 && geometry->y == 32767;
-        },
-        kTimeout
+        }
     ));
-    destroy_window(conn, window);
 }
 
 TEST_CASE("Integration: pointer resize saturates an oversized floating extent", "[integration][bounds][drag]")
 {
     auto env = TestEnvironment::create();
     auto& conn = env.conn;
-    if (!extension_available(conn, &xcb_test_id))
-        SKIP("XTEST extension not available");
+    require_xtest(conn);
     auto window = create_window(conn, 0, 0, 65530, 50);
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    REQUIRE(map_until_active(conn, window, kTimeout));
-    auto geometry = get_window_geometry(conn, window);
-    REQUIRE(geometry);
-    REQUIRE(geometry->width == 65530);
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
+    REQUIRE(require_window_geometry(conn, window).width == 65530);
     auto atom = intern_atom(conn.get(), "_NET_WM_MOVERESIZE");
     send_client_message(conn, window, atom, 100, 100, 4);
     observe_title_after_events(conn, window);
     xcb_test_fake_input(conn.get(), XCB_MOTION_NOTIFY, 0, XCB_CURRENT_TIME, conn.root(), 120, 100, 0);
     observe_title_after_events(conn, window);
-    auto resized = get_window_geometry(conn, window);
-    REQUIRE(resized);
-    CHECK(resized->width == kWidestFramedWindow);
-    CHECK(resized->height == 50);
+    auto resized = require_window_geometry(conn, window);
+    CHECK(resized.width == kWidestFramedWindow);
+    CHECK(resized.height == 50);
     send_client_message(conn, window, atom, 120, 100, 11);
-    destroy_window(conn, window);
 }
 
 TEST_CASE(
@@ -1131,7 +688,8 @@ TEST_CASE(
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     set_window_title(conn, window, "work-one");
     set_window_wm_class(conn, window, "instance", "StableOne");
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
     send_client_message(
         conn,
         window,
@@ -1147,31 +705,21 @@ TEST_CASE(
         {
             auto geometry = get_window_geometry(conn, window);
             return geometry && geometry->x == 123 && geometry->y == 87 && geometry->width == 345;
-        },
-        kTimeout
+        }
     ));
-    auto previous = get_window_geometry(conn, window);
-    REQUIRE(previous);
+    auto previous = require_window_geometry(conn, window);
     set_window_title(conn, window, "work-two");
     set_window_wm_class(conn, window, "instance", "StableTwo");
     REQUIRE(wait_for_condition(
         [&]
         {
-            auto reply = send_ipc_command("window list");
-            if (!reply || !reply->starts_with("ok "))
-                return false;
-            auto value = nlohmann::json::parse(reply->substr(3), nullptr, false);
-            if (value.is_discarded())
-                return false;
-            auto const& windows = value.at("windows");
+            auto windows = ipc_json("window list").at("windows");
             return windows.size() == 1 && windows.at(0).at("id") == window && windows.at(0).at("title") == "work-two"
                 && windows.at(0).at("class") == "StableTwo";
-        },
-        kTimeout
+        }
     ));
-    CHECK(get_window_geometry(conn, window) == previous);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
-    destroy_window(conn, window);
+    CHECK(require_window_geometry(conn, window) == previous);
+    REQUIRE(wait_for_active_window(conn, window));
 }
 
 TEST_CASE(
@@ -1183,15 +731,17 @@ TEST_CASE(
     auto& conn = env.conn;
     auto parent = create_window(conn, 10, 10, 200, 150);
     auto child = create_window(conn, 20, 20, 200, 150);
-    REQUIRE(map_until_active(conn, parent, kTimeout));
-    REQUIRE(map_until_active(conn, child, kTimeout));
+    map_window(conn, parent);
+    REQUIRE(wait_for_active_window(conn, parent));
+    map_window(conn, child);
+    REQUIRE(wait_for_active_window(conn, child));
     auto property = intern_atom(conn.get(), "WM_TRANSIENT_FOR");
     auto actions = intern_atom(conn.get(), "_NET_WM_ALLOWED_ACTIONS");
     auto move = intern_atom(conn.get(), "_NET_WM_ACTION_MOVE");
     auto check = [&](xcb_atom_t type, uint8_t format, uint32_t count)
     {
         set_transient_for(conn, child, parent);
-        REQUIRE(wait_for_condition([&] { return property_has_atom(conn.get(), child, actions, move); }, kTimeout));
+        REQUIRE(wait_for_condition([&] { return property_has_atom(conn.get(), child, actions, move); }));
         uint32_t values[] = { parent, parent };
         xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, child, property, type, format, count, values);
         observe_title_after_events(conn, child);
@@ -1213,8 +763,10 @@ TEST_CASE(
     auto& conn = env.conn;
     auto target = create_window(conn, 10, 10, 200, 150);
     auto active = create_window(conn, 20, 20, 200, 150);
-    REQUIRE(map_until_active(conn, target, kTimeout));
-    REQUIRE(map_until_active(conn, active, kTimeout));
+    map_window(conn, target);
+    REQUIRE(wait_for_active_window(conn, target));
+    map_window(conn, active);
+    REQUIRE(wait_for_active_window(conn, active));
     auto time = intern_atom(conn.get(), "_NET_WM_USER_TIME");
     auto activate = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
     auto attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -1222,16 +774,16 @@ TEST_CASE(
     xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, active, time, XCB_ATOM_CARDINAL, 32, 1, values);
     observe_title_after_events(conn, active);
     send_client_message(conn, target, activate, 1, 1500);
-    REQUIRE(wait_for_condition([&] { return has_state(conn, target, attention); }, kTimeout));
-    REQUIRE(wait_for_active_window(conn, active, kTimeout));
+    REQUIRE(wait_for_condition([&] { return has_state(conn, target, attention); }));
+    REQUIRE(wait_for_active_window(conn, active));
     auto check = [&](xcb_atom_t type, uint8_t format, uint32_t count)
     {
         xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, active, time, type, format, count, values);
         observe_title_after_events(conn, active);
         send_client_message(conn, target, activate, 1, 1500);
-        REQUIRE(wait_for_active_window(conn, target, kTimeout));
+        REQUIRE(wait_for_active_window(conn, target));
         send_client_message(conn, active, activate, 2, 0);
-        REQUIRE(wait_for_active_window(conn, active, kTimeout));
+        REQUIRE(wait_for_active_window(conn, active));
     };
     check(XCB_ATOM_CARDINAL, 8, 4);
     check(XCB_ATOM_CARDINAL, 16, 2);
@@ -1244,7 +796,7 @@ TEST_CASE("Integration: titles validate format and retain bounded text fallback"
     auto env = TestEnvironment::create();
     auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     auto name = intern_atom(conn.get(), "_NET_WM_NAME");
     auto utf8 = intern_atom(conn.get(), "UTF8_STRING");
     std::string fallback = "legacy title";
@@ -1264,16 +816,11 @@ TEST_CASE("Integration: titles validate format and retain bounded text fallback"
         REQUIRE(wait_for_condition(
             [&]
             {
-                auto reply = send_ipc_command("window list");
-                REQUIRE(reply);
-                REQUIRE(reply->starts_with("ok "));
-                auto snapshot = nlohmann::json::parse(reply->substr(3));
-                for (auto const& entry : snapshot.at("windows"))
-                    if (entry.at("id") == window && entry.at("title") == expected)
-                        return true;
-                return false;
-            },
-            kTimeout
+                return std::ranges::any_of(
+                    ipc_json("window list").at("windows"),
+                    [&](auto const& entry) { return entry.at("id") == window && entry.at("title") == expected; }
+                );
+            }
         ));
     };
     uint32_t invalid = 0x41414141;
@@ -1295,7 +842,8 @@ TEST_CASE(
     auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 200, 150);
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window));
     auto shown = require_window_geometry(conn, window);
     // Flags claim a position and size that a three-word property cannot hold.
     uint32_t const hints[] = { XCB_ICCCM_SIZE_HINT_US_POSITION | XCB_ICCCM_SIZE_HINT_US_SIZE, 123, 77 };
@@ -1320,16 +868,12 @@ TEST_CASE(
     CHECK(identity("") == "/");
     CHECK(identity("abcdefgh") == "abcdefgh/");
     CHECK(identity({ "abc\0", 4 }) == "abc/");
-    destroy_window(conn, window);
 }
 
 TEST_CASE("Integration: admission subscribes before identity and dependent property reads", "[integration][property][observation]")
 {
     bool adopting = GENERATE(false, true);
-    auto& server = X11TestEnvironment::instance();
-    if (!server.available()) SKIP("Test environment not available");
-    X11Connection conn;
-    REQUIRE(conn.ok());
+    auto conn = connect_display();
     auto parent = create_window(conn, 10, 10, 200, 150);
     auto child = create_window(conn, 20, 20, 200, 150);
     auto type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE");
@@ -1352,21 +896,25 @@ TEST_CASE("Integration: admission subscribes before identity and dependent prope
         map_window(conn, child);
     }
     REQUIRE(get_window_geometry(conn, child));
-    LwmProcess wm(server.display(), "[workspaces]\nnames = [\"1\", \"2\"]\n", {}, -1, LWM_OBSERVATION_PROBE_PATH,
-                  { { "LWM_TEST_WINDOW", std::to_string(target) },
-                    { "LWM_TEST_PROPERTY", std::to_string(property) },
-                    { "LWM_TEST_TYPE", std::to_string(property_type) },
-                    { "LWM_TEST_VALUE", std::to_string(value) } });
-    REQUIRE(wait_for_wm_ready(conn, kTimeout));
+    auto wm = start_wm(
+        conn,
+        "[workspaces]\nnames = [\"1\", \"2\"]\n",
+        { },
+        -1,
+        LWM_OBSERVATION_PROBE_PATH,
+        { { "LWM_TEST_WINDOW", std::to_string(target) },
+          { "LWM_TEST_PROPERTY", std::to_string(property) },
+          { "LWM_TEST_TYPE", std::to_string(property_type) },
+          { "LWM_TEST_VALUE", std::to_string(value) } }
+    );
     if (!adopting)
     {
-        REQUIRE(map_until_active(conn, parent, kTimeout));
+        map_window(conn, parent);
+        REQUIRE(wait_for_active_window(conn, parent));
         map_window(conn, child);
     }
-    REQUIRE(wait_for_active_window(conn, child, kTimeout));
+    REQUIRE(wait_for_active_window(conn, child));
     observe_title_after_events(conn, child);
     REQUIRE(read_property32(conn.get(), target, property, property_type) == std::optional{ std::vector<uint32_t>{ value } });
     CHECK(ipc_json("window list").at("windows").at(1).at("kind") == "floating");
-    destroy_window(conn, child);
-    destroy_window(conn, parent);
 }

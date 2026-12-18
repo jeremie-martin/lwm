@@ -24,6 +24,7 @@ TEST_CASE("IPC grammar preserves public command spellings and typed requests", "
     check("workspace switch 2", Action{ action::SwitchWorkspace{ 2 } });
     check("window focus 0x123", Action{ action::FocusWindow{ 291 } });
     check("window attention 42", Action{ action::NotifyAttention{ 42 } });
+    check("window attention 0x2a", Action{ action::NotifyAttention{ 42 } });
 }
 
 TEST_CASE("IPC exposes every key-binding action except process launch", "[ipc][command]")
@@ -91,6 +92,7 @@ TEST_CASE("Command diagnostics preserve the public grammar", "[ipc][command]")
              { "focus 10", "unknown command" },
              { "window focus 0x", "invalid window id: 0x" },
              { "window focus 1 2", "usage: window focus ID" },
+             { "window attention 1 app-name=Ghostty", "usage: window attention ID" },
          })
     {
         CAPTURE(input);

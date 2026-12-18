@@ -6,24 +6,6 @@
 
 using namespace lwm::test;
 
-namespace {
-
-
-} // namespace
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helper functions for sending _NET_WM_DESKTOP messages
-// ─────────────────────────────────────────────────────────────────────────────
-
-inline void send_net_wm_desktop(X11Connection& conn, xcb_window_t window, uint32_t desktop)
-{
-    xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    if (net_wm_desktop == XCB_NONE)
-        return;
-
-    send_client_message(conn, window, net_wm_desktop, desktop);
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Tests for _NET_WM_DESKTOP message handling
 // ─────────────────────────────────────────────────────────────────────────────
@@ -34,22 +16,19 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
 
     // Create windows on workspace 0
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
 
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
-    REQUIRE(map_until_active(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2));
 
     // Get EWMH atoms
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
     xcb_atom_t net_number_of_desktops = intern_atom(conn.get(), "_NET_NUMBER_OF_DESKTOPS");
-    REQUIRE(net_wm_desktop != XCB_NONE);
-    REQUIRE(net_number_of_desktops != XCB_NONE);
 
     // Verify initial state (workspace 0)
     uint32_t num_desktops = require_property_cardinal(conn.get(), conn.root(), net_number_of_desktops);
@@ -61,9 +40,9 @@ TEST_CASE(
     REQUIRE(w2_desktop == 0);
 
     // Move w1 to workspace 1 (desktop index 1)
-    send_net_wm_desktop(conn, w1, 1);
+    send_client_message(conn, w1, net_wm_desktop, 1);
 
-    REQUIRE(wait_for_property_cardinal(conn.get(), w1, net_wm_desktop, 1, kTimeout));
+    REQUIRE(wait_for_property_cardinal(conn.get(), w1, net_wm_desktop, 1));
 
     w2_desktop = require_property_cardinal(conn.get(), w2, net_wm_desktop);
     REQUIRE(w2_desktop == 0);
@@ -71,18 +50,15 @@ TEST_CASE(
     // Switch to workspace 1 to verify w1 is still there
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     send_client_message(conn, conn.root(), net_current_desktop, 1);
-    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 1, kTimeout));
+    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 1));
 
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(wait_for_active_window(conn, w1));
 
     // Switch back to workspace 0 to verify w2 is there
     send_client_message(conn, conn.root(), net_current_desktop, 0);
-    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 0, kTimeout));
+    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 0));
 
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
+    REQUIRE(wait_for_active_window(conn, w2));
 }
 
 TEST_CASE(
@@ -91,16 +67,13 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
     xcb_atom_t net_number_of_desktops = intern_atom(conn.get(), "_NET_NUMBER_OF_DESKTOPS");
-    REQUIRE(net_wm_desktop != XCB_NONE);
-    REQUIRE(net_number_of_desktops != XCB_NONE);
 
     uint32_t num_desktops = require_property_cardinal(conn.get(), conn.root(), net_number_of_desktops);
     uint32_t initial_desktop = require_property_cardinal(conn.get(), w1, net_wm_desktop);
@@ -109,41 +82,14 @@ TEST_CASE(
     REQUIRE(initial_desktop == 0);
 
     // Try to move to non-existent workspace (desktop 99)
-    send_net_wm_desktop(conn, w1, 99);
+    send_client_message(conn, w1, net_wm_desktop, 99);
 
     observe_title_after_events(conn, w1);
 
     uint32_t final_desktop = require_property_cardinal(conn.get(), w1, net_wm_desktop);
     REQUIRE(final_desktop == initial_desktop);
 
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
-
-    destroy_window(conn, w1);
-}
-
-TEST_CASE("Integration: client message to invalid window ID is ignored", "[integration][client_message][edge]")
-{
-    auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
-    auto& conn = test_env.conn;
-    auto& wm = test_env.wm;
-
-    // Create a real window
-    xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
-
-    xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-
-    send_net_wm_desktop(conn, 0xDEADBEEF, 1);
-    observe_title_after_events(conn, w1);
-
-    auto ping = run_lwmctl(wm, { "version" });
-    REQUIRE(ping.has_value());
-    REQUIRE(ping->exit_code == 0);
-
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
-
-    destroy_window(conn, w1);
+    REQUIRE(wait_for_active_window(conn, w1));
 }
 
 TEST_CASE(
@@ -155,7 +101,7 @@ TEST_CASE(
     auto& conn = test_env.conn;
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     // Foreign atoms, appended in chunks until the property exceeds one request.
     std::vector<xcb_atom_t> foreign(1U << 20, intern_atom(conn.get(), "_TEST_FOREIGN_STATE"));
     size_t words = 0;
@@ -166,40 +112,26 @@ TEST_CASE(
     }
     // Activation reasserts focus, which rewrites the states LWM publishes.
     xcb_window_t other = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, other, kTimeout));
+    REQUIRE(map_until_active(conn, other));
     send_client_message(conn, window, intern_atom(conn.get(), "_NET_ACTIVE_WINDOW"), 2, XCB_CURRENT_TIME);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
-    auto sticky = intern_atom(conn.get(), "_NET_WM_STATE_STICKY");
-    send_client_message(conn, window, net_wm_state, 1, sticky);
-    REQUIRE(wait_for_condition([&] { return property_has_atom(conn.get(), window, net_wm_state, sticky); }, kTimeout));
-    CHECK_FALSE(property_has_atom(conn.get(), window, net_wm_state, foreign.front()));
-    CHECK(property_has_atom(conn.get(), window, net_wm_state, intern_atom(conn.get(), "_NET_WM_STATE_FOCUSED")));
+    REQUIRE(wait_for_active_window(conn, window));
+    request_state(conn, window, StateAction::add, "_NET_WM_STATE_STICKY");
+    REQUIRE(wait_for_state(conn, window, "_NET_WM_STATE_STICKY"));
+    CHECK_FALSE(has_state(conn, window, foreign.front()));
+    CHECK(has_state(conn, window, "_NET_WM_STATE_FOCUSED"));
     // Withdrawal deletes the published state and desktop, as EWMH requires, and
     // forgets its publication; remapping starts from the application's own state.
     xcb_unmap_window(conn.get(), window);
     xcb_flush(conn.get());
     REQUIRE(wait_for_condition(
-        [&] { return get_wm_state(conn, window, intern_atom(conn.get(), "WM_STATE")) == XCB_ICCCM_WM_STATE_WITHDRAWN; },
-        kTimeout
+        [&] { return get_wm_state(conn, window, intern_atom(conn.get(), "WM_STATE")) == XCB_ICCCM_WM_STATE_WITHDRAWN; }
     ));
-    REQUIRE(wait_for_condition(
-        [&] {
-            return !property_has_atom(
-                conn.get(),
-                window,
-                net_wm_state,
-                intern_atom(conn.get(), "_NET_WM_STATE_FOCUSED")
-            );
-        },
-        kTimeout
-    ));
-    CHECK_FALSE(property_has_atom(conn.get(), window, net_wm_state, sticky));
+    REQUIRE(wait_for_state(conn, window, "_NET_WM_STATE_FOCUSED", false));
+    CHECK_FALSE(has_state(conn, window, "_NET_WM_STATE_STICKY"));
     CHECK_FALSE(get_window_property_cardinal(conn.get(), window, intern_atom(conn.get(), "_NET_WM_DESKTOP")));
-    REQUIRE(map_until_active(conn, window, kTimeout));
-    CHECK_FALSE(property_has_atom(conn.get(), window, net_wm_state, sticky));
-    CHECK(property_has_atom(conn.get(), window, net_wm_state, intern_atom(conn.get(), "_NET_WM_STATE_FOCUSED")));
-    destroy_window(conn, other);
-    destroy_window(conn, window);
+    REQUIRE(map_until_active(conn, window));
+    CHECK_FALSE(has_state(conn, window, "_NET_WM_STATE_STICKY"));
+    CHECK(has_state(conn, window, "_NET_WM_STATE_FOCUSED"));
 }
 
 TEST_CASE("Integration: state a withdrawn client wrote for its next map survives", "[integration][client_message][ewmh]")
@@ -209,17 +141,15 @@ TEST_CASE("Integration: state a withdrawn client wrote for its next map survives
     auto net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     auto above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     // A toolkit's hide() and show() in one burst: withdraw, write the next initial
     // state on the withdrawn window, and map it again.
     xcb_unmap_window(conn.get(), window);
     send_withdrawal(conn, window);
     xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, window, net_wm_state, XCB_ATOM_ATOM, 32, 1, &above);
-    xcb_map_window(conn.get(), window);
-    xcb_flush(conn.get());
+    map_window(conn, window);
     observe_title_after_events(conn, window);
-    CHECK(property_has_atom(conn.get(), window, net_wm_state, above));
-    destroy_window(conn, window);
+    CHECK(has_state(conn, window, above));
 }
 
 TEST_CASE("Integration: LWM's own late writes do not survive a withdrawal", "[integration][client_message][ewmh]")
@@ -234,36 +164,33 @@ TEST_CASE("Integration: LWM's own late writes do not survive a withdrawal", "[in
     send_withdrawal(conn, window);
     xcb_flush(conn.get());
     REQUIRE(wait_for_condition(
-        [&] { return get_wm_state(conn, window, intern_atom(conn.get(), "WM_STATE")) == XCB_ICCCM_WM_STATE_WITHDRAWN; },
-        kTimeout
+        [&] { return get_wm_state(conn, window, intern_atom(conn.get(), "WM_STATE")) == XCB_ICCCM_WM_STATE_WITHDRAWN; }
     ));
     ipc_ok("version");
     CHECK_FALSE(read_property32(conn.get(), window, intern_atom(conn.get(), "_NET_WM_STATE"), XCB_ATOM_ATOM));
     CHECK_FALSE(get_window_property_cardinal(conn.get(), window, intern_atom(conn.get(), "_NET_WM_DESKTOP")));
-    destroy_window(conn, window);
 }
 
-TEST_CASE("Integration: close requests for LWM's own windows are ignored", "[integration][client_message][edge]")
+TEST_CASE(
+    "Integration: client messages to invalid IDs and LWM's own windows are ignored",
+    "[integration][client_message][edge]"
+)
 {
-    auto test_env = TestEnvironment::create();
-
+    auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
     auto& conn = test_env.conn;
-    auto& wm = test_env.wm;
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
+    send_client_message(conn, 0xDEADBEEF, intern_atom(conn.get(), "_NET_WM_DESKTOP"), 1);
     // The supporting window lacks WM_DELETE_WINDOW, so a close would kill LWM's connection.
     auto supporting = supporting_wm_window(conn);
     REQUIRE(supporting.has_value());
     send_client_message(conn, *supporting, intern_atom(conn.get(), "_NET_CLOSE_WINDOW"), XCB_CURRENT_TIME, 2);
     observe_title_after_events(conn, w1);
 
-    auto ping = run_lwmctl(wm, { "version" });
-    REQUIRE(ping.has_value());
-    REQUIRE(ping->exit_code == 0);
+    ipc_ok("version");
     REQUIRE(supporting_wm_window(conn) == supporting);
-
-    destroy_window(conn, w1);
+    REQUIRE(wait_for_active_window(conn, w1));
 }
 
 TEST_CASE(
@@ -272,103 +199,57 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
 
     // Create two windows on workspace 0
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
 
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
-    REQUIRE(map_until_active(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2));
 
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
 
     // Move focused window (w2) to workspace 1
-    send_net_wm_desktop(conn, w2, 1);
+    send_client_message(conn, w2, net_wm_desktop, 1);
 
     // Wait for desktop property update
-    REQUIRE(wait_for_property_cardinal(conn.get(), w2, net_wm_desktop, 1, kTimeout));
+    REQUIRE(wait_for_property_cardinal(conn.get(), w2, net_wm_desktop, 1));
 
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(wait_for_active_window(conn, w1));
 
     // Switch to workspace 1 to verify w2 is there
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     send_client_message(conn, conn.root(), net_current_desktop, 1);
-    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 1, kTimeout));
+    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), net_current_desktop, 1));
 
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
+    REQUIRE(wait_for_active_window(conn, w2));
 }
 
 TEST_CASE(
-    "Integration: move window with desktop=0xFFFFFFFF sets sticky",
-    "[integration][client_message][workspace][sticky]"
-)
-{
-    auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
-    auto& conn = test_env.conn;
-
-    xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
-
-    xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
-    xcb_atom_t net_wm_state_sticky = intern_atom(conn.get(), "_NET_WM_STATE_STICKY");
-
-    REQUIRE(net_wm_desktop != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(net_wm_state_sticky != XCB_NONE);
-
-    uint32_t initial_desktop = require_property_cardinal(conn.get(), w1, net_wm_desktop);
-
-    // Move window to 0xFFFFFFFF to set sticky
-    send_net_wm_desktop(conn, w1, 0xFFFFFFFF);
-
-    REQUIRE(wait_for_property_cardinal(conn.get(), w1, net_wm_desktop, 0xFFFFFFFF, kTimeout));
-
-    // Per EWMH spec, sticky windows have _NET_WM_DESKTOP = 0xFFFFFFFF
-    uint32_t final_desktop = require_property_cardinal(conn.get(), w1, net_wm_desktop);
-    REQUIRE(final_desktop == 0xFFFFFFFF);
-
-    // _NET_WM_STATE is written after _NET_WM_DESKTOP; wait for it rather than racing it.
-    REQUIRE(wait_for_condition([&] { return has_state(conn, w1, net_wm_state_sticky); }, kTimeout));
-
-    destroy_window(conn, w1);
-}
-
-TEST_CASE(
-    "Integration: invalid desktop request preserves sticky state",
+    "Integration: desktop=0xFFFFFFFF sets sticky, which an invalid desktop request preserves",
     "[integration][client_message][workspace][sticky][edge]"
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    xcb_atom_t net_wm_state_sticky = intern_atom(conn.get(), "_NET_WM_STATE_STICKY");
-    REQUIRE(net_wm_desktop != XCB_NONE);
-    REQUIRE(net_wm_state_sticky != XCB_NONE);
 
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
 
-    send_net_wm_desktop(conn, window, 0xFFFFFFFF);
-    REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 0xFFFFFFFF, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return has_state(conn, window, net_wm_state_sticky); }, kTimeout));
+    // Per EWMH, sticky windows have _NET_WM_DESKTOP = 0xFFFFFFFF.
+    send_client_message(conn, window, net_wm_desktop, 0xFFFFFFFF);
+    REQUIRE(wait_for_property_cardinal(conn.get(), window, net_wm_desktop, 0xFFFFFFFF));
+    // _NET_WM_STATE is written after _NET_WM_DESKTOP; wait for it rather than racing it.
+    REQUIRE(wait_for_state(conn, window, "_NET_WM_STATE_STICKY"));
 
-    send_net_wm_desktop(conn, window, 99);
+    send_client_message(conn, window, net_wm_desktop, 99);
     observe_title_after_events(conn, window);
     REQUIRE(require_property_cardinal(conn.get(), window, net_wm_desktop) == 0xFFFFFFFF);
-    REQUIRE(has_state(conn, window, net_wm_state_sticky));
-
-    destroy_window(conn, window);
+    REQUIRE(has_state(conn, window, "_NET_WM_STATE_STICKY"));
 }
 
 TEST_CASE(
@@ -377,80 +258,37 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    xcb_atom_t net_wm_user_time = intern_atom(conn.get(), "_NET_WM_USER_TIME");
-    xcb_atom_t net_wm_user_time_window = intern_atom(conn.get(), "_NET_WM_USER_TIME_WINDOW");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
-    xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
-    REQUIRE(net_active_window != XCB_NONE);
-    REQUIRE(net_wm_user_time != XCB_NONE);
-    REQUIRE(net_wm_user_time_window != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(net_wm_state_demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
     // Unmapped helper window for _NET_WM_USER_TIME updates.
     xcb_window_t user_time_window = create_window(conn, -1000, -1000, 1, 1);
 
     xcb_window_t w2 = create_window(conn, 60, 60, 220, 160);
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        w2,
-        net_wm_user_time_window,
-        XCB_ATOM_WINDOW,
-        32,
-        1,
-        &user_time_window
-    );
+    set_property(conn, w2, "_NET_WM_USER_TIME_WINDOW", XCB_ATOM_WINDOW, { &user_time_window, 1 });
     uint32_t initial_user_time = 100;
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        user_time_window,
-        net_wm_user_time,
-        XCB_ATOM_CARDINAL,
-        32,
-        1,
-        &initial_user_time
-    );
-    xcb_flush(conn.get());
+    set_property(conn, user_time_window, "_NET_WM_USER_TIME", XCB_ATOM_CARDINAL, { &initial_user_time, 1 });
 
-    REQUIRE(map_until_active(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2));
 
     // Update user time after manage; WM should consume PropertyNotify from user_time_window.
     uint32_t updated_user_time = 2000;
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        user_time_window,
-        net_wm_user_time,
-        XCB_ATOM_CARDINAL,
-        32,
-        1,
-        &updated_user_time
-    );
-    xcb_flush(conn.get());
+    set_property(conn, user_time_window, "_NET_WM_USER_TIME", XCB_ATOM_CARDINAL, { &updated_user_time, 1 });
 
     // Application request with stale timestamp should be denied once the WM has observed the helper update.
     observe_title_after_events(conn, w2);
     send_client_message(conn, w1, net_active_window, 1, 1500, 0, 0, 0);
     // Attention is an observable consequence of rejection, not a preexisting state.
-    REQUIRE(wait_for_condition([&] { return has_state(conn, w1, net_wm_state_demands_attention); }, kTimeout));
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(wait_for_state(conn, w1, "_NET_WM_STATE_DEMANDS_ATTENTION"));
+    REQUIRE(wait_for_active_window(conn, w2));
     send_client_message(conn, w1, net_active_window, 1, 2500, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(wait_for_active_window(conn, w1));
     // Active-window publication precedes the deferred _NET_WM_STATE write.
-    REQUIRE(wait_for_condition([&] { return !has_state(conn, w1, net_wm_state_demands_attention); }, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
-    destroy_window(conn, user_time_window);
+    REQUIRE(wait_for_state(conn, w1, "_NET_WM_STATE_DEMANDS_ATTENTION", false));
 }
 
 TEST_CASE(
@@ -459,27 +297,20 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    xcb_atom_t demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
-    REQUIRE(net_active_window != XCB_NONE);
-    REQUIRE(demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
     xcb_window_t w2 = create_window(conn, 60, 60, 220, 160);
-    REQUIRE(map_until_active(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2));
 
     send_client_message(conn, w1, net_active_window, 1, 0, 0, 0, 0);
 
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, demands_attention); }, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
+    REQUIRE(wait_for_active_window(conn, w2));
+    REQUIRE(wait_for_state(conn, w1, "_NET_WM_STATE_DEMANDS_ATTENTION"));
 }
 
 TEST_CASE(
@@ -488,32 +319,25 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    xcb_atom_t demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
-    REQUIRE(net_active_window != XCB_NONE);
-    REQUIRE(demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
     xcb_window_t w2 = create_window(conn, 60, 60, 220, 160);
-    REQUIRE(map_until_active(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2));
 
     uint32_t accepted_time = 0xFFFFFF80u;
     uint32_t stale_time = 0xFFFFFF00u;
     send_client_message(conn, w1, net_active_window, 1, accepted_time, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(wait_for_active_window(conn, w1));
 
     send_client_message(conn, w2, net_active_window, 1, stale_time, 0, 0, 0);
 
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return has_state(conn, w2, demands_attention); }, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
+    REQUIRE(wait_for_active_window(conn, w1));
+    REQUIRE(wait_for_state(conn, w2, "_NET_WM_STATE_DEMANDS_ATTENTION"));
 }
 
 TEST_CASE(
@@ -522,47 +346,29 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    xcb_atom_t net_wm_user_time = intern_atom(conn.get(), "_NET_WM_USER_TIME");
-    xcb_atom_t demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
-    REQUIRE(net_active_window != XCB_NONE);
-    REQUIRE(net_wm_user_time != XCB_NONE);
-    REQUIRE(demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 220, 160);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1));
 
     xcb_window_t w2 = create_window(conn, 60, 60, 220, 160);
     uint32_t initial_time = 0xFFFFFFD0U;
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        w2,
-        net_wm_user_time,
-        XCB_ATOM_CARDINAL,
-        32,
-        1,
-        &initial_time
-    );
-    REQUIRE(map_until_active(conn, w2, kTimeout));
+    set_property(conn, w2, "_NET_WM_USER_TIME", XCB_ATOM_CARDINAL, { &initial_time, 1 });
+    REQUIRE(map_until_active(conn, w2));
 
     send_client_message(conn, w1, net_active_window, 1, 0xFFFFFFF0U, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(wait_for_active_window(conn, w1));
 
     // 0x20 is later than 0xfffffff0 in X's signed-delta ordering.
     send_client_message(conn, w2, net_active_window, 1, 0x00000020U, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(wait_for_active_window(conn, w2));
 
     // The accepted post-wrap timestamp must also have advanced w2's fallback
     // user_time, making an older post-wrap request stale.
     send_client_message(conn, w1, net_active_window, 1, 0x00000010U, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, demands_attention); }, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
+    REQUIRE(wait_for_active_window(conn, w2));
+    REQUIRE(wait_for_state(conn, w1, "_NET_WM_STATE_DEMANDS_ATTENTION"));
 }
 
 TEST_CASE(
@@ -571,38 +377,25 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-
     auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
-    xcb_atom_t fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
-    xcb_atom_t hidden = intern_atom(conn.get(), "_NET_WM_STATE_HIDDEN");
-    xcb_atom_t demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
-    REQUIRE(net_active_window != XCB_NONE);
-    REQUIRE(net_wm_state != XCB_NONE);
-    REQUIRE(fullscreen != XCB_NONE);
-    REQUIRE(hidden != XCB_NONE);
-    REQUIRE(demands_attention != XCB_NONE);
 
     xcb_window_t suppressed = create_window(conn, 80, 80, 320, 180);
-    REQUIRE(map_until_active(conn, suppressed, kTimeout));
+    REQUIRE(map_until_active(conn, suppressed));
     ipc_ok("scratchpad stash");
-    REQUIRE(wait_for_condition([&]() { return has_state(conn, suppressed, hidden); }, kTimeout));
+    REQUIRE(wait_for_state(conn, suppressed, "_NET_WM_STATE_HIDDEN"));
 
     xcb_window_t owner = create_window(conn, 10, 10, 640, 360);
-    REQUIRE(map_until_active(conn, owner, kTimeout));
-    send_client_message(conn, owner, net_wm_state, 1, fullscreen, 0, 0, 0);
-    REQUIRE(wait_for_condition([&]() { return has_state(conn, owner, fullscreen); }, kTimeout));
+    REQUIRE(map_until_active(conn, owner));
+    request_state(conn, owner, StateAction::add, "_NET_WM_STATE_FULLSCREEN");
+    REQUIRE(wait_for_state(conn, owner, "_NET_WM_STATE_FULLSCREEN"));
 
     send_client_message(conn, suppressed, net_active_window, 1, 0xFFFFFF80u, 0, 0, 0);
 
-    REQUIRE(wait_for_active_window(conn, owner, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return has_state(conn, suppressed, demands_attention); }, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return has_state(conn, suppressed, hidden); }, kTimeout));
-
-    destroy_window(conn, suppressed);
-    destroy_window(conn, owner);
+    REQUIRE(wait_for_active_window(conn, owner));
+    REQUIRE(wait_for_state(conn, suppressed, "_NET_WM_STATE_DEMANDS_ATTENTION"));
+    REQUIRE(wait_for_state(conn, suppressed, "_NET_WM_STATE_HIDDEN"));
 }
 
 TEST_CASE(
@@ -616,16 +409,16 @@ TEST_CASE(
 
     xcb_window_t w1 = create_window(conn, 10, 10, 220, 160);
     map_window(conn, w1);
-    REQUIRE(wait_for_x_input_focus(conn, w1, kTimeout));
+    REQUIRE(wait_for_x_input_focus(conn, w1));
     xcb_window_t w2 = create_window(conn, 60, 60, 220, 160);
     map_window(conn, w2);
-    REQUIRE(wait_for_x_input_focus(conn, w2, kTimeout));
+    REQUIRE(wait_for_x_input_focus(conn, w2));
 
     // No user interaction is known for w2, so any request time is accepted, but
     // this one precedes the server's last focus change.
     send_client_message(conn, w1, net_active_window, 1, 1, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
-    CHECK(wait_for_x_input_focus(conn, w1, kTimeout));
+    REQUIRE(wait_for_active_window(conn, w1));
+    CHECK(wait_for_x_input_focus(conn, w1));
 }
 
 TEST_CASE("Integration: a malformed _NET_WM_FULLSCREEN_MONITORS is ignored at admission", "[integration][fullscreen]")
@@ -638,8 +431,7 @@ TEST_CASE("Integration: a malformed _NET_WM_FULLSCREEN_MONITORS is ignored at ad
     uint32_t const values[] = { 0, 0, 0, 0, 0 };
     auto length = GENERATE(3u, 5u);
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, window, hint, XCB_ATOM_CARDINAL, 32, length, values);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     observe_title_after_events(conn, window);
     CHECK_FALSE(read_property32(c, window, hint, XCB_ATOM_CARDINAL));
-    destroy_window(conn, window);
 }

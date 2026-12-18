@@ -7,7 +7,6 @@ using namespace lwm::test;
 
 namespace {
 
-
 nlohmann::json window_entry(xcb_window_t window)
 {
     auto snapshot = ipc_json("window list");
@@ -31,20 +30,19 @@ TEST_CASE("Integration: tile swaps skip stashed windows", "[integration][ipc][ac
 
     auto first = create_window(conn, 10, 10, 200, 150);
     auto hidden = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, first, kTimeout));
-    REQUIRE(map_until_active(conn, hidden, kTimeout));
+    REQUIRE(map_until_active(conn, first));
+    REQUIRE(map_until_active(conn, hidden));
     ipc_ok("scratchpad stash");
-    REQUIRE(wait_for_active_window(conn, first, kTimeout));
+    REQUIRE(wait_for_active_window(conn, first));
     REQUIRE(is_hidden(conn, hidden));
 
     xcb_window_t active = first;
     if (extra_tile)
     {
         active = create_window(conn, 10, 10, 200, 150);
-        REQUIRE(map_until_active(conn, active, kTimeout));
+        REQUIRE(map_until_active(conn, active));
     }
-    auto before = get_window_geometry(conn, first);
-    REQUIRE(before);
+    auto before = require_window_geometry(conn, first);
     // Repeated swaps exercise both adjacency and wraparound past the hidden slot.
     for (int i = 0; i < 2; ++i)
     {
@@ -52,24 +50,18 @@ TEST_CASE("Integration: tile swaps skip stashed windows", "[integration][ipc][ac
         CHECK(window_entry(hidden).at("iconic") == true);
         CHECK(is_hidden(conn, hidden));
         auto expected = extra_tile && std::string_view(layout) == "monocle" && i == 0 ? first : active;
-        REQUIRE(wait_for_active_window(conn, expected, kTimeout));
+        REQUIRE(wait_for_active_window(conn, expected));
         if (extra_tile && std::string_view(layout) == "master-stack")
         {
             REQUIRE(wait_for_condition(
                 [&]
                 {
                     auto after = get_window_geometry(conn, first);
-                    return after && ((after->x != before->x) == (i == 0));
-                },
-                kTimeout
+                    return after && ((after->x != before.x) == (i == 0));
+                }
             ));
         }
     }
-
-    if (extra_tile)
-        destroy_window(conn, active);
-    destroy_window(conn, hidden);
-    destroy_window(conn, first);
 }
 
 TEST_CASE("Integration: IPC window actions execute the key-binding operations", "[integration][ipc][actions]")
@@ -78,17 +70,16 @@ TEST_CASE("Integration: IPC window actions execute the key-binding operations", 
     auto& conn = env.conn;
     auto a = create_window(conn, 10, 10, 200, 150);
     auto b = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, a, kTimeout));
-    REQUIRE(map_until_active(conn, b, kTimeout));
-    auto kind = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
+    REQUIRE(map_until_active(conn, a));
+    REQUIRE(map_until_active(conn, b));
 
     ipc_ok("window float");
-    CHECK(get_window_property_string(conn.get(), b, kind) == "floating");
+    CHECK(window_class(conn, b) == "floating");
     ipc_ok("window float");
-    CHECK(get_window_property_string(conn.get(), b, kind) == "tiled");
+    CHECK(window_class(conn, b) == "tiled");
 
     ipc_ok("window fullscreen");
-    CHECK(has_state(conn, b, intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN")));
+    CHECK(has_state(conn, b, "_NET_WM_STATE_FULLSCREEN"));
     ipc_ok("window fullscreen");
 
     // Swapping exchanges the two tiles' slots.
@@ -100,21 +91,18 @@ TEST_CASE("Integration: IPC window actions execute the key-binding operations", 
 
     ipc_ok("window to-workspace 2");
     CHECK(window_entry(b).at("workspace") == 2);
-    REQUIRE(wait_for_active_window(conn, a, kTimeout));
+    REQUIRE(wait_for_active_window(conn, a));
 
     // Toggling returns to the previous workspace, where the moved window is focused.
     ipc_ok("workspace switch 2");
-    REQUIRE(wait_for_active_window(conn, b, kTimeout));
+    REQUIRE(wait_for_active_window(conn, b));
     CHECK(ipc_ok("workspace toggle") == "ok");
-    REQUIRE(wait_for_active_window(conn, a, kTimeout));
+    REQUIRE(wait_for_active_window(conn, a));
 
     // A single monitor has no neighbor; these are successful no-ops.
     ipc_ok("monitor focus next");
     ipc_ok("window to-monitor prev");
     CHECK(window_entry(a).at("monitor") == 0);
-
-    destroy_window(conn, b);
-    destroy_window(conn, a);
 }
 
 TEST_CASE("Integration: workspace commands preserve no-op success and model rejections", "[integration][ipc][actions][workspace]")
@@ -123,7 +111,7 @@ TEST_CASE("Integration: workspace commands preserve no-op success and model reje
     auto& conn = env.conn;
     CHECK(send_ipc_command("window to-workspace 0") == "error no active window");
     auto window = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     ipc_ok("workspace switch 1");
     ipc_ok("workspace switch 0");
     auto before = ipc_json("state");
@@ -146,9 +134,9 @@ TEST_CASE("Integration: window close reaches clients without the delete protocol
     REQUIRE(victim_connection.ok());
     auto victim = create_window(victim_connection, 10, 10, 200, 150);
     map_window(victim_connection, victim);
-    REQUIRE(wait_for_active_window(conn, victim, kTimeout));
+    REQUIRE(wait_for_active_window(conn, victim));
     ipc_ok("window close");
-    REQUIRE(wait_for_condition([&] { return window_entry(victim).is_null(); }, kTimeout));
+    REQUIRE(wait_for_condition([&] { return window_entry(victim).is_null(); }));
     auto reply = send_ipc_command("window close");
     REQUIRE(reply);
     CHECK(*reply == "error no active window");
@@ -171,9 +159,9 @@ TEST_CASE("Integration: closing asks first and closing again kills", "[integrati
     auto sibling = create_window(victim_connection, 30, 30, 200, 150);
     for (auto window : { sibling, victim })
     {
-        xcb_change_property(c, XCB_PROP_MODE_REPLACE, window, protocols, XCB_ATOM_ATOM, 32, 2, supported);
+        set_atoms(victim_connection, window, "WM_PROTOCOLS", supported);
         map_window(victim_connection, window);
-        REQUIRE(wait_for_active_window(conn, window, kTimeout));
+        REQUIRE(wait_for_active_window(conn, window));
     }
     auto close = [&]
     {
@@ -186,17 +174,12 @@ TEST_CASE("Integration: closing asks first and closing again kills", "[integrati
     REQUIRE(wait_for_condition(
         [&]
         {
-            bool asked = false;
-            while (auto* event = xcb_poll_for_event(c))
-            {
-                auto const& m = reinterpret_cast<xcb_client_message_event_t const&>(*event);
-                asked |= (event->response_type & ~0x80) == XCB_CLIENT_MESSAGE && m.type == protocols
-                    && m.window == victim && m.data.data32[0] == delete_window;
-                free(event);
-            }
-            return asked;
-        },
-        kTimeout
+            return std::ranges::any_of(
+                drain_events<xcb_client_message_event_t>(victim_connection, XCB_CLIENT_MESSAGE),
+                [&](auto const& m)
+                { return m.type == protocols && m.window == victim && m.data.data32[0] == delete_window; }
+            );
+        }
     ));
     // A client that has not closed, perhaps showing a save dialog, is never killed on
     // LWM's own initiative, even well past any timeout.
@@ -206,7 +189,7 @@ TEST_CASE("Integration: closing asks first and closing again kills", "[integrati
     CHECK_FALSE(window_entry(sibling).is_null());
     // Closing it again kills the client connection with every window it owns.
     close();
-    REQUIRE(wait_for_condition([&] { return window_entry(victim).is_null() && window_entry(sibling).is_null(); }, kTimeout));
+    REQUIRE(wait_for_condition([&] { return window_entry(victim).is_null() && window_entry(sibling).is_null(); }));
     auto* reply = xcb_get_input_focus_reply(c, xcb_get_input_focus(c), nullptr);
     CHECK(reply == nullptr);
     free(reply);
@@ -220,8 +203,8 @@ TEST_CASE("Integration: IPC rejects malformed and oversized requests and stays r
     CHECK(send_ipc_command(padded(4095)).value_or("").starts_with("ok "));
     CHECK(send_ipc_command(padded(4096)) == "error request too large");
     CHECK(send_ipc_command(padded(4097)) == "error request too large");
-    CHECK(send_ipc_command("version", std::chrono::seconds(2), "STRING") == "error request must be UTF-8 text");
-    CHECK(send_ipc_command("versions", std::chrono::seconds(2), "UTF8_STRING", 32) == "error request must be UTF-8 text");
+    CHECK(send_ipc_command("version", kTimeout, "STRING") == "error request must be UTF-8 text");
+    CHECK(send_ipc_command("versions", kTimeout, "UTF8_STRING", 32) == "error request must be UTF-8 text");
     CHECK(send_ipc_command("version").value_or("").starts_with("ok "));
 }
 
@@ -231,11 +214,11 @@ TEST_CASE("Integration: pooled tiles stay tiled and consistent while hidden", "[
     auto& conn = env.conn;
     auto keep = create_window(conn, 10, 10, 200, 150);
     auto pooled = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, keep, kTimeout));
-    REQUIRE(map_until_active(conn, pooled, kTimeout));
+    REQUIRE(map_until_active(conn, keep));
+    REQUIRE(map_until_active(conn, pooled));
 
     ipc_ok("scratchpad stash");
-    REQUIRE(wait_for_active_window(conn, keep, kTimeout));
+    REQUIRE(wait_for_active_window(conn, keep));
     auto hidden = window_entry(pooled);
     CHECK(hidden.at("kind") == "tiled");
     CHECK(hidden.at("iconic") == true);
@@ -244,18 +227,16 @@ TEST_CASE("Integration: pooled tiles stay tiled and consistent while hidden", "[
     // Activation by a pager shows the tile in place; it stays in the pool.
     auto active = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
     send_client_message(conn, pooled, active, 2, XCB_CURRENT_TIME);
-    REQUIRE(wait_for_active_window(conn, pooled, kTimeout));
+    REQUIRE(wait_for_active_window(conn, pooled));
     CHECK(window_entry(pooled).at("iconic") == false);
     auto pool = ipc_json("scratchpad list").at("pool");
     CHECK(pool == nlohmann::json::array({ pooled }));
 
     // Cycling hides the visible pooled window again, then recalls it.
     ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, keep, kTimeout));
+    REQUIRE(wait_for_active_window(conn, keep));
     CHECK(window_entry(pooled).at("iconic") == true);
     ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, pooled, kTimeout));
+    REQUIRE(wait_for_active_window(conn, pooled));
     CHECK(window_entry(pooled).at("kind") == "tiled");
-    destroy_window(conn, pooled);
-    destroy_window(conn, keep);
 }
