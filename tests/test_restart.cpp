@@ -11,6 +11,11 @@ using test::add_floating;
 
 namespace {
 
+ClientIntent const& saved_client(restart::Snapshot const& snapshot, xcb_window_t id)
+{
+    return *std::ranges::find(snapshot.clients, id, &ClientIntent::id);
+}
+
 restart::Snapshot sample()
 {
     restart::Snapshot snapshot;
@@ -19,7 +24,7 @@ restart::Snapshot sample()
     snapshot.monitors = { test::monitor("M0", 0, 2), test::monitor("M1", 1000, 1) };
     snapshot.monitors[0].current_workspace = 1;
     snapshot.monitors[0].workspaces[0] = {
-        { 0x100 }, 0x100, LayoutStrategy::Monocle,
+        { 0x100 }, XCB_NONE, LayoutStrategy::Monocle,
         { { SplitAddress{ 0 }, 0.25 }, { SplitAddress{ 40 }, 0.75 } }
     };
     snapshot.clients = {
@@ -102,9 +107,7 @@ TEST_CASE("Restored tile slots are admitted only while the original workspace ex
     source.floating(2, true);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
-    State::Admission admission(&*snapshot);
-    REQUIRE(admission.clients.contains(2));
-    auto const& saved = *admission.clients.at(2);
+    auto const& saved = saved_client(*snapshot, 2);
     REQUIRE(std::get<FloatingMode>(saved.mode).tile_slot == TileSlot{ 1, "M0", 0 });
     auto target = test::state();
     SECTION("Original workspace exists") { }
@@ -115,7 +118,7 @@ TEST_CASE("Restored tile slots are admitted only while the original workspace ex
             if (record.id == 2)
                 std::get<FloatingMode>(record.mode).tile_slot->workspace = 99;
     }
-    auto record = *admission.clients.at(2);
+    auto record = saved_client(*snapshot, 2);
     add(target, 1);
     add(target, 3);
     Client client;
@@ -154,12 +157,10 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
     auto target = test::state(2);
     test::configure(target, [](Config& config) { config.scratchpads = { { .name = "term" } }; });
     // Observation order differs from saved membership and registration order.
-    target.adopt(
-        { test::observe(source.require(3)), test::observe(source.require(2)),
-          test::observe(source.require(1)), test::observe(source.require(4)) },
-        &*snapshot
-    );
-    auto const& saved = *State::Admission(&*snapshot).clients.at(4);
+    target.restore(*snapshot);
+    target.adopt({ test::observe(source.require(3)), test::observe(source.require(2)),
+                   test::observe(source.require(1)), test::observe(source.require(4)) });
+    auto const& saved = saved_client(*snapshot, 4);
 
     auto const& workspace = target.monitors()[0].workspaces[0];
     CHECK(workspace.windows == source.monitors()[0].workspaces[0].windows);
@@ -204,8 +205,7 @@ TEST_CASE("Restart restores claim history independently of focus and adoption or
     test::focus(source, 2); // Focus recency is deliberately not fullscreen claim order.
     source.switch_workspace(0, 1).value();
     auto snapshot = source.snapshot();
-    State::Admission admission(&snapshot);
-    auto claim = [&](xcb_window_t id) { return admission.clients.at(id)->fullscreen_claim; };
+    auto claim = [&](xcb_window_t id) { return saved_client(snapshot, id).fullscreen_claim; };
     CHECK((claim(2) < claim(3) && claim(3) < claim(1)));
 
     auto target = test::state();
@@ -214,7 +214,8 @@ TEST_CASE("Restart restores claim history independently of focus and adoption or
     };
     SECTION("hidden candidates retain their order")
     {
-        target.adopt(observed, &snapshot);
+        target.restore(snapshot);
+        target.adopt(observed);
         CHECK(target.fullscreen_owners().at(0) == XCB_NONE);
         target.switch_workspace(0, 0).value();
         CHECK(target.fullscreen_owners().at(0) == 1);
@@ -229,7 +230,8 @@ TEST_CASE("Restart restores claim history independently of focus and adoption or
     {
         std::erase_if(observed, [](auto const& client) { return client.id == 1; });
         observed.front().states.set(WindowState::Fullscreen, false); // The application withdrew this saved claim.
-        target.adopt(observed, &snapshot);
+        target.restore(snapshot);
+        target.adopt(observed);
         // The application's current state wins over its saved claim.
         CHECK_FALSE(target.require(3).fullscreen());
         CHECK(target.require(2).fullscreen());
@@ -315,7 +317,8 @@ TEST_CASE("Restart rebinding matches live output reconciliation", "[restart][sta
     std::vector<WindowObservation> observed{ { .id = 99, .type = WindowType::Dock, .strut = { .top = { 40 } } } };
     for (auto it = snapshot->clients.rbegin(); it != snapshot->clients.rend(); ++it)
         observed.push_back(test::observe(source.require(it->id)));
-    restored.adopt(observed, &*snapshot);
+    restored.restore(*snapshot);
+    restored.adopt(observed);
     CHECK(restored.focused_monitor() == source.focused_monitor());
     for (auto const& monitor : restored.monitors())
         CHECK(restored.working_area(monitor).y == monitor.geometry.y + 40);
@@ -391,7 +394,8 @@ TEST_CASE("Unchanged restart topology preserves intentional floating geometry an
     source.fullscreen_monitors(1, FullscreenMonitors{});
     auto snapshot = source.snapshot();
     auto restored = test::state();
-    restored.adopt({ test::observe(source.require(1)) }, &snapshot);
+    restored.restore(snapshot);
+    restored.adopt({ test::observe(source.require(1)) });
     CHECK(restored.snapshot().clients == snapshot.clients);
 }
 
@@ -410,7 +414,8 @@ TEST_CASE("Restart preserves pending requests only for surviving scratchpad name
     std::vector<WindowObservation> observed;
     SECTION("Claimed client survives") { observed.push_back(test::observe(source.require(1))); }
     SECTION("Claimed client disappeared") { }
-    restored.adopt(observed, &*snapshot);
+    restored.restore(*snapshot);
+    restored.adopt(observed);
     CHECK(restored.named_scratchpad("pending")->pending_launch());
     CHECK_FALSE(restored.named_scratchpad("removed"));
     CHECK_FALSE(restored.named_scratchpad("empty")->pending_launch());
@@ -436,7 +441,8 @@ TEST_CASE("Restart lets pending launches claim only windows mapped during the ha
     test::configure(restored, [&](Config& config) { config.scratchpads = { pad }; });
     // The ordinary window survives; the launched one mapped while no WM ran.
     WindowObservation launched{ .id = 2, .wm_class = "term", .wm_class_name = "term" };
-    restored.adopt({ test::observe(source.require(1)), launched }, &*snapshot);
+    restored.restore(*snapshot);
+    restored.adopt({ test::observe(source.require(1)), launched });
     CHECK(restored.named_scratchpad("pad")->claimed_window() == 2);
     CHECK(restored.require(1).tiled());
 }
@@ -482,14 +488,14 @@ TEST_CASE("Admission preserves shared registration ranks independently of scan o
     source.swap_tiles(0, 0, 1);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
-    State::Admission admission(&*snapshot);
-    REQUIRE(admission.clients.at(3)->order == 2);
-    REQUIRE(admission.fixtures.at(2)->role == WindowRole::Dock);
+    REQUIRE(saved_client(*snapshot, 3).order == 2);
+    REQUIRE(std::ranges::find(snapshot->fixtures, 2U, &FixtureIntent::id)->role == WindowRole::Dock);
 
     auto target = test::state();
     // Fixture observations precede client restoration; newcomer 5 arrives first.
+    target.restore(*snapshot);
     target.adopt({ { .id = 5, .type = WindowType::Dock }, { .id = 4, .type = WindowType::Desktop },
-                   { .id = 2, .type = WindowType::Dock }, { .id = 6 }, { .id = 3 } }, &*snapshot);
+                   { .id = 2, .type = WindowType::Dock }, { .id = 6 }, { .id = 3 } });
     CHECK(target.require(3).order == 2);
     CHECK(target.find_fixture(2)->order == 1);
     CHECK(target.find_fixture(4)->order == 3);
@@ -505,7 +511,7 @@ TEST_CASE("Scene registration follows observation order across roles and handoff
     auto source = test::state();
     source.adopt({ { .id = 1 }, { .id = 2, .type = WindowType::Dock },
                    { .id = 9, .type = WindowType::Tooltip }, { .id = 3 },
-                   { .id = 4, .type = WindowType::Desktop } }, nullptr);
+                   { .id = 4, .type = WindowType::Desktop } });
     CHECK(source.require(1).order == 0);
     CHECK(source.find_fixture(2)->order == 1);
     CHECK(source.require(3).order == 2);
@@ -513,9 +519,10 @@ TEST_CASE("Scene registration follows observation order across roles and handoff
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
     auto target = test::state();
+    target.restore(*snapshot);
     target.adopt({ { .id = 6 }, { .id = 2, .type = WindowType::Dock },
                    { .id = 5, .type = WindowType::Dock }, { .id = 3 },
-                   { .id = 7 }, { .id = 8, .type = WindowType::Desktop } }, &*snapshot);
+                   { .id = 7 }, { .id = 8, .type = WindowType::Desktop } });
     CHECK(target.find_fixture(2)->order == 1);
     CHECK(target.require(3).order == 2);
     CHECK(target.require(6).order == 4); // Vanished identities still reserve their saved ranks.
@@ -632,7 +639,8 @@ TEST_CASE("Restart rejects inconsistent workspace graphs before restoration", "[
     SECTION("Unregistered tile") { workspace.windows.push_back(0x999); }
     SECTION("Fixture in tiled membership") { workspace.windows.push_back(0x400); }
     SECTION("Floating client in tiled membership") { snapshot.monitors[1].workspaces[0].windows.push_back(0x200); }
-    SECTION("Missing tile") { workspace.windows.clear(); workspace.preferred_tile = XCB_NONE; }
+    SECTION("Missing tile") { workspace.windows.clear(); }
+    SECTION("Hidden preference") { workspace.preferred_tile = 0x100; }
     SECTION("Wrong placement") { snapshot.clients[0].workspace = 1; }
     SECTION("Preference outside membership") { workspace.preferred_tile = 0x200; }
     CHECK_FALSE(restart::decode(restart::encode(snapshot)));
@@ -677,12 +685,14 @@ TEST_CASE("Graph restoration separates saved intent from live observations and n
     test::outputs(target, { test::output("M1"), test::output("M0", 1000) });
     SECTION("Newcomer requested fullscreen before the saved client")
     {
-        target.adopt({ first, newcomer, saved, pinned }, &snapshot);
+        target.restore(snapshot);
+        target.adopt({ first, newcomer, saved, pinned });
         CHECK(target.fullscreen_owners().at(0) == 2);
     }
     SECTION("Saved client requested fullscreen before the newcomer")
     {
-        target.adopt({ first, saved, newcomer, pinned }, &snapshot);
+        target.restore(snapshot);
+        target.adopt({ first, saved, newcomer, pinned });
         CHECK(target.fullscreen_owners().at(0) == 4);
     }
     auto const& restored = target.require(2);
@@ -759,7 +769,8 @@ TEST_CASE("Valid ownership survives changed observations and filters vanished cl
             .geometry = Geometry{ 1, 2, 30, 40 },
         });
     }
-    target.adopt(observed, &*graph);
+    target.restore(*graph);
+    target.adopt(observed);
     CHECK(target.require(1).tiled());
     CHECK(target.require(3).tiled());
     CHECK(!target.require(4).tiled());
@@ -788,7 +799,8 @@ TEST_CASE("Restoration invalidates orphaned tile return slots even with identica
     auto snapshot = source.snapshot();
     std::get<FloatingMode>(snapshot.clients.front().mode).tile_slot = TileSlot{ 0, "vanished", 0 };
     auto target = test::state();
-    target.adopt({ test::observe(source.require(1)) }, &snapshot);
+    target.restore(snapshot);
+    target.adopt({ test::observe(source.require(1)) });
     CHECK_FALSE(floating_mode(target.require(1))->tile_slot);
     CHECK_FALSE(invariants::validate(target));
 }
@@ -819,7 +831,8 @@ TEST_CASE("Restart ranks leave room for adoption and subsequent interactions", "
     auto old = test::observe(source.require(1));
     auto newcomer = old;
     newcomer.id = 2;
-    target.adopt({ old, newcomer }, &*accepted);
+    target.restore(*accepted);
+    target.adopt({ old, newcomer });
     target.settle();
     CHECK(target.fullscreen_owners() == std::vector<xcb_window_t>{ 2 });
     CHECK(target.require(2).order > target.require(1).order);
@@ -845,7 +858,8 @@ TEST_CASE("Restart preserves released focus and pending close requests", "[resta
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
     auto target = test::state();
-    target.adopt({ test::observe(source.require(1)), { .id = 2, .type = WindowType::Dock } }, &*snapshot);
+    target.restore(*snapshot);
+    target.adopt({ test::observe(source.require(1)), { .id = 2, .type = WindowType::Dock } });
     target.settle();
     CHECK(target.active_window() == XCB_NONE);
     CHECK(target.close(1, true));
@@ -855,7 +869,8 @@ TEST_CASE("Restart preserves released focus and pending close requests", "[resta
     // Without a saved release, an empty selection is repaired.
     snapshot->focus_released = false;
     auto repaired = test::state();
-    repaired.adopt({ test::observe(source.require(1)) }, &*snapshot);
+    repaired.restore(*snapshot);
+    repaired.adopt({ test::observe(source.require(1)) });
     repaired.settle();
     CHECK(repaired.active_window() == 1);
 }
@@ -869,7 +884,7 @@ TEST_CASE("Only saved LWM intent restores hiding during adoption", "[restart][st
     source.settle();
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
-    REQUIRE(State::Admission(&*snapshot).clients.at(2)->iconic);
+    REQUIRE(saved_client(*snapshot, 2).iconic);
     auto visible = test::observe(source.require(1));
     auto hidden = test::observe(source.require(2));
     // Applications cannot create or withdraw LWM's hidden intent through atoms.
@@ -878,7 +893,8 @@ TEST_CASE("Only saved LWM intent restores hiding during adoption", "[restart][st
     auto newcomer = visible;
     newcomer.id = 3;
     auto target = test::state();
-    target.adopt({ visible, hidden, newcomer }, &*snapshot);
+    target.restore(*snapshot);
+    target.adopt({ visible, hidden, newcomer });
     target.settle();
     CHECK_FALSE(target.require(1).iconic);
     CHECK(target.require(2).iconic);
@@ -888,7 +904,7 @@ TEST_CASE("Only saved LWM intent restores hiding during adoption", "[restart][st
     CHECK_FALSE(invariants::validate(target));
 
     auto cold = test::state();
-    cold.adopt({ visible, hidden, newcomer }, nullptr);
+    cold.adopt({ visible, hidden, newcomer });
     cold.settle();
     for (auto const& [id, client] : cold.clients()) CHECK_FALSE(client.iconic);
     CHECK_FALSE(invariants::validate(cold));
@@ -904,7 +920,8 @@ TEST_CASE("Restart releases hiding when a named scratchpad is removed", "[restar
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
     auto target = test::state();
-    target.adopt({ test::observe(source.require(1)) }, &*snapshot);
+    target.restore(*snapshot);
+    target.adopt({ test::observe(source.require(1)) });
     target.settle();
     CHECK_FALSE(target.scratchpad_claim(1));
     CHECK_FALSE(target.require(1).iconic);
@@ -935,7 +952,8 @@ TEST_CASE("Restart reconciles stored ratios with the successor configuration", "
     auto saved = source.snapshot();
     auto target = test::state();
     test::configure(target, [](Config& config) { config.layout.min_ratio = 0.4; });
-    target.adopt({}, &saved);
+    target.restore(saved);
+    target.adopt({});
     CHECK(target.monitors()[0].workspaces[0].split_ratios.at(SplitAddress{ 0 }) == 0.4);
     CHECK(target.monitors()[0].workspaces[1].split_ratios.at(SplitAddress{ 0 }) == 0.6);
     CHECK_FALSE(invariants::validate(target));

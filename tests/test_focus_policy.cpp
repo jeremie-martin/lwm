@@ -272,7 +272,8 @@ TEST_CASE("Focus history survives restart without a capacity or synthetic entrie
     auto restored = test::state();
     std::vector<WindowObservation> observed;
     for (xcb_window_t id = 20; id > 0; --id) observed.push_back(test::observe(source.require(id)));
-    restored.adopt(observed, &*snapshot);
+    restored.restore(*snapshot);
+    restored.adopt(observed);
     CHECK(focus::recent_order(restored) == focus::recent_order(source));
     for (auto* state : { &source, &restored })
     {

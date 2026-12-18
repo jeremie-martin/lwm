@@ -858,7 +858,9 @@ TEST_CASE("Adoption resolves the complete transient scene before centering", "[s
                 };
                 if (reversed)
                     std::ranges::reverse(scene);
-                state.adopt(scene, handoff ? &saved : nullptr, std::nullopt);
+                if (handoff)
+                    state.restore(saved);
+                state.adopt(scene);
                 state.settle();
                 for (auto id : { 1, 2, 3, 4, 5 })
                 {
@@ -878,7 +880,7 @@ TEST_CASE("Adoption bounds malformed transient chains without losing membership"
     {
         CAPTURE(parent);
         auto state = test::state();
-        state.adopt({ { .id = 1, .transient_for = parent }, { .id = 2, .transient_for = 1 } }, nullptr, std::nullopt);
+        state.adopt({ { .id = 1, .transient_for = parent }, { .id = 2, .transient_for = 1 } });
         state.settle();
         CHECK(state.clients().size() == 2);
         CHECK_FALSE(invariants::validate(state));
@@ -899,8 +901,9 @@ TEST_CASE("Adopted newcomers anchor to saved intent without replaying the parent
             config.rules = { { .match = { .class_regex = std::regex("parent") },
                                .actions = { .workspace = 2, .geometry = RuleGeometry{ .position = std::pair<int16_t, int16_t>{ 1, 2 }, .width = 400, .height = 300 } } } };
         });
+        state.restore(saved);
         state.adopt({ { .id = 2, .transient_for = 1, .geometry = Geometry{ 0, 0, 100, 60 } },
-                      { .id = 1, .wm_class = "parent" } }, &saved, std::nullopt);
+                      { .id = 1, .wm_class = "parent" } });
         state.settle();
         CHECK(state.require(1).workspace == 1);
         CHECK(state.require(2).workspace == 1);
@@ -988,7 +991,7 @@ TEST_CASE("Initial geometry rules override hints after monitor relocation in bot
                                      .size_hints = { .user_position = std::pair<int16_t, int16_t>{ 120, 130 },
                                                      .width = 170, .height = 110 } };
             if (batch)
-                state.adopt({ child, parent }, nullptr, std::nullopt);
+                state.adopt({ child, parent });
             else
             {
                 state.admit(parent);
@@ -1160,7 +1163,7 @@ TEST_CASE("New clients share state request precedence on live and startup admiss
         window.states.set(flag);
     auto state = test::state();
     SECTION("Live") { state.admit(window); }
-    SECTION("Startup") { state.adopt({ window }, nullptr); }
+    SECTION("Startup") { state.adopt({ window }); }
     auto const& client = state.require(1);
     CHECK(client.preferences.layer == LayerHint::Above);
     CHECK(client.preferences.skip_pager == true);

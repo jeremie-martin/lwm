@@ -97,8 +97,12 @@ inline std::optional<Violation> validate(restart::Snapshot const& graph, uint64_
         if (!clients.contains(id) || !claimed.insert(id).second)
             return Violation{ "Scratchpad pool ownership is missing or duplicated", id };
     for (auto const& client : graph.clients)
+    {
         if (client.iconic && !claimed.contains(client.id))
             return Violation{ "Iconic client has no scratchpad owner", client.id };
+        if (client.iconic && graph.monitors[client.monitor].workspaces[client.workspace].preferred_tile == client.id)
+            return Violation{ "Workspace tile preference is iconic", client.id };
+    }
     if (graph.active != XCB_NONE && !clients.contains(graph.active))
         return Violation{ "Active window is unmanaged", graph.active };
     return std::nullopt;
@@ -125,8 +129,6 @@ inline std::optional<Violation> validate(State const& state)
             return Violation{ "Client fullscreen claim exceeds its bound", id };
         if (client.fullscreen() && (client.maximized_horz || client.maximized_vert))
             return Violation{ "Fullscreen client is maximized", id };
-        if (client.iconic && state.monitors()[client.monitor].workspaces[client.workspace].preferred_tile == id)
-            return Violation{ "Workspace tile preference is iconic", id };
     }
     for (auto const& [id, fixture] : state.fixtures())
         if (id != fixture.id || fixture.order >= state.next_order())

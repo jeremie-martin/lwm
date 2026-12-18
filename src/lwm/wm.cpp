@@ -26,7 +26,9 @@ WindowManager::WindowManager(Config config, std::string config_path)
     grab_buttons();
     refresh_topology();
     ewmh_.advertise(wm_window_, atoms_.lwm_window_class);
-    scan_existing_windows(restarted, snapshot ? &*snapshot : nullptr);
+    if (snapshot)
+        state_.restore(*snapshot);
+    scan_existing_windows(restarted);
     grab_keys();
     complete_transition();
     LWM_LOG_INFO(

@@ -40,7 +40,7 @@ void WindowManager::complete_transition()
         publish_properties(*projected.client, outputs_.at(projected.client->id));
     publish_fixtures();
     if (revised)
-        publish_root(clients);
+        publish_root();
     auto restacked = restack(clients, focus_request || owed.restack);
     if (owed.withdrawn)
     {
@@ -224,11 +224,8 @@ void WindowManager::publish_properties(Client const& client, Output& output)
     publish(id, atoms_.wm_state, atoms_.wm_state, wm_state);
     publish(id, e->_NET_WM_ALLOWED_ACTIONS, XCB_ATOM_ATOM, ewmh_.actions(client.tiled()));
     publish(id, atoms_.lwm_window_class, e->UTF8_STRING, 8, client_kind_str(client));
-    if (auto const& m = client.fullscreen_monitors)
-    {
-        uint32_t const indices[] = { m->top, m->bottom, m->left, m->right };
-        publish(id, e->_NET_WM_FULLSCREEN_MONITORS, XCB_ATOM_CARDINAL, indices);
-    }
+    if (auto const& monitors = client.fullscreen_monitors)
+        publish(id, e->_NET_WM_FULLSCREEN_MONITORS, XCB_ATOM_CARDINAL, *monitors);
     else
         publish(id, e->_NET_WM_FULLSCREEN_MONITORS, XCB_ATOM_CARDINAL, 32, std::nullopt);
     // LWM owns _NET_WM_STATE while it manages a window, as EWMH specifies.
@@ -281,11 +278,11 @@ void WindowManager::commit_focus()
 
 // Root publication
 
-void WindowManager::publish_root(std::span<State::Projected const> clients)
+void WindowManager::publish_root()
 {
     auto* e = ewmh_.get();
     xcb_window_t root = conn_.screen()->root;
-    publish(root, e->_NET_CLIENT_LIST, XCB_ATOM_WINDOW, state_.registered_windows(clients));
+    publish(root, e->_NET_CLIENT_LIST, XCB_ATOM_WINDOW, state_.registered_windows());
 
     // Monitor-major flat desktops. Workareas and viewports are relative to the
     // origin of the combined monitor bounds.
@@ -322,7 +319,7 @@ void WindowManager::publish_root(std::span<State::Projected const> clients)
     // Drags change geometry, which the exposed state omits, every motion; the
     // completion that ends a drag publishes its monitor or ratio outcome.
     if (!state_.drag())
-        publish(wm_window_, atoms_.lwm_state, e->UTF8_STRING, 8, state_json(clients));
+        publish(wm_window_, atoms_.lwm_state, e->UTF8_STRING, 8, state_json());
 }
 
 // A changed desired order, a forwarded restack, or an explicit focus request

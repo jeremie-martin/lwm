@@ -53,21 +53,14 @@ Fixture const* State::find_fixture(xcb_window_t id) const
     return it == fixtures_.end() ? nullptr : &it->second;
 }
 
-std::vector<xcb_window_t> State::registered_windows(std::span<Projected const> clients) const
+std::vector<xcb_window_t> State::registered_windows() const
 {
-    std::vector<Fixture const*> fixtures;
-    for (auto const& [id, fixture] : fixtures_) fixtures.push_back(&fixture);
-    std::ranges::sort(fixtures, { }, &Fixture::order);
-    std::vector<xcb_window_t> windows;
-    windows.reserve(clients.size() + fixtures.size());
-    auto next = fixtures.begin();
-    for (auto const& [client, presentation] : clients)
-    {
-        while (next != fixtures.end() && (*next)->order < client->order) windows.push_back((*next++)->id);
-        windows.push_back(client->id);
-    }
-    for (; next != fixtures.end(); ++next) windows.push_back((*next)->id);
-    return windows;
+    std::vector<std::pair<uint64_t, xcb_window_t>> ranked;
+    ranked.reserve(clients_.size() + fixtures_.size());
+    for (auto const& [id, client] : clients_) ranked.emplace_back(client.order, id);
+    for (auto const& [id, fixture] : fixtures_) ranked.emplace_back(fixture.order, id);
+    std::ranges::sort(ranked);
+    return std::ranges::to<std::vector>(ranked | std::views::values);
 }
 
 void State::mutated()

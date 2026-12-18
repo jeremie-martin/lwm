@@ -155,7 +155,7 @@ std::optional<Geometry> parent_anchor(xcb_connection_t* conn, std::optional<Pare
 
 // Attributes gate admission, subscription precedes identity, and identity
 // chooses the remaining reads. Each stage is pipelined across the batch.
-std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t const> windows, State::Admission const* adoption)
+std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t const> windows, bool adopting)
 {
     auto* c = conn_.get();
     auto* e = ewmh_.get();
@@ -169,8 +169,6 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
     };
     std::vector<Identity> identities;
     identities.reserve(windows.size());
-    State::Admission live;
-    auto const& admission = adoption ? *adoption : live;
     std::vector<xcb_get_window_attributes_cookie_t> attributes;
     attributes.reserve(windows.size());
     for (auto id : windows) attributes.push_back(xcb_get_window_attributes(c, id));
@@ -178,7 +176,7 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
     for (auto [id, cookie] : std::views::zip(windows, attributes))
     {
         auto attr = reply(xcb_get_window_attributes_reply(c, cookie, nullptr));
-        if (!attr || attr->override_redirect || (adoption && attr->map_state != XCB_MAP_STATE_VIEWABLE))
+        if (!attr || attr->override_redirect || (adopting && attr->map_state != XCB_MAP_STATE_VIEWABLE))
             continue;
         auto& w = observed.emplace_back();
         w.id = id;
@@ -216,7 +214,7 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
     {
         w.type = ewmh_.window_type(xproperty::words(xproperty::receive(c, identity.type), XCB_ATOM_ATOM));
         w.transient_for = window_value(c, identity.transient);
-        auto role = admission.role(w);
+        auto role = state_.role(w);
         if (role == WindowRole::Dock)
             docks.emplace_back(&w, request_strut(c, e, w.id));
         if (role == WindowRole::Client)

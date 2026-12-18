@@ -101,26 +101,19 @@ public:
     Client const& require(xcb_window_t id) const;
     Fixture const* find_fixture(xcb_window_t id) const;
     std::vector<Client const*> clients_by_order() const;
-    // Established identity wins: saved fixtures keep their role and saved
-    // clients stay clients. Only newcomers choose a role from current metadata.
-    struct Admission
-    {
-        Admission(restart::Snapshot const* saved = nullptr);
-        WindowRole role(WindowObservation const& window) const;
-
-        restart::Snapshot const* snapshot;
-        std::unordered_map<xcb_window_t, ClientIntent const*> clients;
-        std::unordered_map<xcb_window_t, FixtureIntent const*> fixtures;
-    };
+    // How LWM manages an observed window. Established identity wins: a restored
+    // fixture keeps its role and a restored client stays a client.
+    WindowRole role(WindowObservation const& window) const;
     // A live map: classify, register, place and focus one window. Docks and
     // desktops become fixtures; popups stay unregistered for the shell to map.
     void admit(WindowObservation const& window);
-    // Startup: register the whole scene, restore a valid predecessor graph,
+    // Exec handoff: install a predecessor's validated graph before its windows are
+    // observed, so their roles are known. adopt() must follow.
+    void restore(restart::Snapshot const& snapshot);
+    // Startup: register the whole scene, reconcile a restored graph with it,
     // place newcomers, and choose focus. A pointer selects the initial monitor.
     void adopt(
-        std::vector<WindowObservation> const& windows,
-        Admission const& admission,
-        std::optional<std::pair<int16_t, int16_t>> pointer = std::nullopt
+        std::vector<WindowObservation> const& windows, std::optional<std::pair<int16_t, int16_t>> pointer = std::nullopt
     );
     // The candidate's placement must be valid; tiled clients join their workspace.
     void insert(Client client);
@@ -183,8 +176,8 @@ public:
         std::optional<Presentation> presentation;
     };
     std::vector<Projected> project(FullscreenVisibility const& fullscreen) const;
-    // Merge projected clients with fixtures for _NET_CLIENT_LIST.
-    std::vector<xcb_window_t> registered_windows(std::span<Projected const> clients) const;
+    // Clients and fixtures in registration order, for _NET_CLIENT_LIST.
+    std::vector<xcb_window_t> registered_windows() const;
     Presentation presentation(Client const& client) const;
     // The presented frame, and the normal frame that presentation states derive from.
     Geometry frame(Client const& client) const;
@@ -382,8 +375,7 @@ private:
     std::optional<TileSlot> detach(Client const& client);
 
     // Admission, rules and metadata
-    std::optional<uint64_t> classify(WindowObservation const& window, Admission const& admission);
-    Client& register_client(WindowObservation const& window, ClientIntent intent);
+    void describe(WindowObservation const& window);
     ScratchpadConfig const* install(WindowObservation const& window, uint64_t order, bool live);
     // A positioned frame, or a size to center once its parent has been placed.
     struct PlacementGeometry
@@ -399,7 +391,6 @@ private:
     void apply_default_mode(xcb_window_t id);
     bool match_rule(xcb_window_t id);
     void reapply_rules();
-    void restore_graph(restart::Snapshot const& snapshot);
     void reconcile_metadata(xcb_window_t id);
 
     // Configuration and topology

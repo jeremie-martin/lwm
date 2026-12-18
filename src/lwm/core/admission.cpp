@@ -13,64 +13,21 @@
 
 namespace lwm {
 
-// One temporary index serves both staged X reads and graph restoration.
-State::Admission::Admission(restart::Snapshot const* saved)
-    : snapshot(saved)
+// Established identity wins: a predecessor's fixtures keep their role and its
+// clients stay clients. Only newcomers choose a role from current metadata.
+WindowRole State::role(WindowObservation const& window) const
 {
-    if (!saved)
-        return;
-    for (auto const& client : saved->clients) clients.emplace(client.id, &client);
-    for (auto const& fixture : saved->fixtures) fixtures.emplace(fixture.id, &fixture);
-}
-
-WindowRole State::Admission::role(WindowObservation const& window) const
-{
-    if (auto fixture = fixtures.find(window.id); fixture != fixtures.end())
-        return fixture->second->role;
-    if (clients.contains(window.id))
+    if (auto const* fixture = find_fixture(window.id))
+        return fixture->role;
+    if (find(window.id))
         return WindowRole::Client;
     return classify_window_type(window.type, window.transient_for != XCB_NONE).role;
 }
 
-// Reserve newcomers' ranks now, but place them only after the saved
-// workspaces and every dock reservation are known.
-std::optional<uint64_t> State::classify(WindowObservation const& window, Admission const& admission)
+// The application's current properties, read afresh whenever a client is observed.
+void State::describe(WindowObservation const& window)
 {
-    auto id = window.id;
-    auto role = admission.role(window);
-    if (role == WindowRole::Client)
-    {
-        auto saved = admission.clients.find(id);
-        if (saved == admission.clients.end())
-            return register_window(id);
-        auto& client = register_client(window, *saved->second);
-        next_recency_ = std::max(next_recency_, client.mru_order + 1);
-        // Only these application properties supersede saved intent. Idempotent
-        // fullscreen assignment retains a surviving claim's original priority.
-        auto states = window.states;
-        client.sticky = states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP;
-        client.modal = states.has(WindowState::Modal);
-        fullscreen(id, states.has(WindowState::Fullscreen));
-        maximize(id, states.has(WindowState::MaximizedHorz), states.has(WindowState::MaximizedVert));
-    }
-    else if (role != WindowRole::Popup)
-    {
-        if (auto saved = admission.fixtures.find(id); saved != admission.fixtures.end())
-            fixtures_.emplace(id, Fixture{ *saved->second, window.strut });
-        else
-            insert_fixture(id, role, window.strut);
-    }
-    return std::nullopt;
-}
-
-// Install private intent once, then overlay the application's current properties.
-// Membership of survivors comes from the saved graph, including tile order.
-Client& State::register_client(WindowObservation const& window, ClientIntent intent)
-{
-    mutated();
-    auto [it, inserted] = clients_.try_emplace(window.id, std::move(intent));
-    assert(inserted);
-    auto& client = it->second;
+    auto& client = edit(window.id);
     client.transient_for = window.transient_for;
     client.wm_class_name = window.wm_class_name;
     client.wm_class = window.wm_class;
@@ -78,12 +35,12 @@ Client& State::register_client(WindowObservation const& window, ClientIntent int
     client.ewmh_type = window.type;
     focus_hints(window.id, window.accepts_input, window.supports_take_focus);
     match_rule(window.id);
-    return client;
 }
 
 ScratchpadConfig const* State::install(WindowObservation const& window, uint64_t order, bool live)
 {
-    auto& client = register_client(window, { .id = window.id, .order = order });
+    auto& client = clients_.try_emplace(window.id, ClientIntent{ .id = window.id, .order = order }).first->second;
+    describe(window);
     auto const& rule = client.rule;
     auto natural = default_floating(client);
     // Live scratchpad matches start hidden and floating, so they neither tile
@@ -129,10 +86,13 @@ ScratchpadConfig const* State::install(WindowObservation const& window, uint64_t
 
 void State::admit(WindowObservation const& window)
 {
-    auto order = classify(window, nullptr);
-    if (!order)
+    if (auto role = this->role(window); role != WindowRole::Client)
+    {
+        if (role != WindowRole::Popup)
+            insert_fixture(window.id, role, window.strut);
         return;
-    auto const* scratchpad = install(window, *order, true);
+    }
+    auto const* scratchpad = install(window, register_window(window.id), true);
     if (auto placement = prepare_placement(window.id, window.size_hints))
         finish_placement(window.id, *placement, window.unmanaged_parent);
     if (auto const& admitted = require(window.id); admitted.monitor == focused_monitor_ && focusable(admitted))
@@ -141,36 +101,77 @@ void State::admit(WindowObservation const& window)
         claim_scratchpad(window.id, *scratchpad);
 }
 
-// Startup registers the complete scene before any placement, so every dock
-// reservation shapes the workareas. Placement and rule effects establish the
-// tiled scene before floating geometry is resolved in parent order. Each pass
-// visits a newcomer at most once, even with malformed transient cycles.
-void State::adopt(
-    std::vector<WindowObservation> const& windows,
-    Admission const& admission,
-    std::optional<std::pair<int16_t, int16_t>> pointer
-)
+// Private intent is installed whole; adopt() reconciles it with the outputs,
+// configuration and windows that exist now.
+void State::restore(restart::Snapshot const& snapshot)
 {
     assert(clients_.empty() && fixtures_.empty());
-    // New observations follow the entire saved rank range, including vanished
-    // windows. Surviving identities recover their ranks during graph restoration.
-    auto const* handoff = admission.snapshot;
-    if (handoff)
+    mutated();
+    for (auto const& fixture : snapshot.fixtures)
     {
-        for (auto const& client : handoff->clients)
-        {
-            next_order_ = std::max(next_order_, client.order + 1);
-            next_claim_ = std::max(next_claim_, client.fullscreen_claim + 1);
-        }
-        for (auto const& fixture : handoff->fixtures) next_order_ = std::max(next_order_, fixture.order + 1);
+        fixtures_.emplace(fixture.id, Fixture{ fixture });
+        next_order_ = std::max(next_order_, fixture.order + 1);
     }
+    for (auto const& client : snapshot.clients)
+    {
+        clients_.try_emplace(client.id, client);
+        next_order_ = std::max(next_order_, client.order + 1);
+        next_recency_ = std::max(next_recency_, client.mru_order + 1);
+        next_claim_ = std::max(next_claim_, client.fullscreen_claim + 1);
+    }
+    monitors_ = snapshot.monitors;
+    focused_monitor_ = snapshot.focused_monitor;
+    active_window_ = snapshot.active;
+    focus_released_ = snapshot.focus_released;
+    named_scratchpads_ = snapshot.named_scratchpads;
+    scratchpad_pool_ = snapshot.pool;
+}
+
+// Startup registers the complete scene before any placement, so every dock
+// reservation shapes the workareas. A restored graph is rebound to the outputs and
+// loses the windows that vanished; survivors take the application's current
+// properties. Placement and rule effects establish the tiled scene before floating
+// geometry is resolved in parent order. Each pass visits a newcomer at most once,
+// even with malformed transient cycles.
+void State::adopt(std::vector<WindowObservation> const& windows, std::optional<std::pair<int16_t, int16_t>> pointer)
+{
+    mutated();
+    // Claims made from here on rank after every saved one.
     auto first_new_claim = next_claim_;
+    // A restored window that is not observed again has vanished.
+    std::unordered_set<xcb_window_t> vanished;
+    for (auto id : clients_ | std::views::keys) vanished.insert(id);
+    for (auto id : fixtures_ | std::views::keys) vanished.insert(id);
     std::vector<std::pair<WindowObservation const*, uint64_t>> newcomers;
     for (auto const& window : windows)
-        if (auto order = classify(window, admission))
-            newcomers.emplace_back(&window, *order);
-    if (handoff)
-        restore_graph(*handoff);
+    {
+        auto id = window.id;
+        if (auto fixture = fixtures_.find(id); fixture != fixtures_.end())
+            fixture->second.strut = window.strut;
+        else if (find(id))
+        {
+            // Only these application properties supersede saved intent. Idempotent
+            // fullscreen assignment retains a surviving claim's original priority.
+            describe(window);
+            auto states = window.states;
+            sticky(id, states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP);
+            modal(id, states.has(WindowState::Modal));
+            fullscreen(id, states.has(WindowState::Fullscreen));
+            maximize(id, states.has(WindowState::MaximizedHorz), states.has(WindowState::MaximizedVert));
+        }
+        else if (auto role = this->role(window); role == WindowRole::Client)
+            newcomers.emplace_back(&window, register_window(id));
+        else if (role != WindowRole::Popup)
+            insert_fixture(id, role, window.strut);
+        vanished.erase(id);
+    }
+    // Every dock reservation is known: rebind the restored graph to the outputs.
+    for (auto& [id, client] : clients_) forget_missing_tile_slot(client);
+    rebind();
+    reconcile_scratchpads();
+    // Erasing only after rebinding keeps a surviving workspace's preference ahead of
+    // an incoming one, even when its target disappeared during exec.
+    for (auto id : vanished) erase(id);
     std::unordered_map<xcb_window_t, WindowObservation const*> pending;
     for (auto [window, order] : newcomers)
     {
@@ -202,18 +203,17 @@ void State::adopt(
 
     if (pointer)
         focus_monitor(monitor_at(monitors_, pointer->first, pointer->second).value_or(0));
-    // Startup always commits one explicit focus, even when it is the root.
-    auto const* active = handoff ? find(handoff->active) : nullptr;
-    if (active && focusable(*active))
+    // Startup always commits one explicit focus, even when it is the root. A
+    // predecessor's selection survives while it can hold focus.
+    if (auto const* active = find(active_window_); active && focusable(*active))
         select_focus(active->id, 0, false);
-    else if (handoff && handoff->focus_released)
+    else if (focus_released_)
         focus(XCB_NONE);
     else
         focus_fallback(focused_monitor_, false);
     // Pending launches claim only windows that mapped while the WM was absent; saved
     // clients keep the roles they had, as without a restart.
-    if (handoff)
-        for (auto* window : newcomers | std::views::keys) claim_pending_scratchpad(window->id);
+    for (auto* window : newcomers | std::views::keys) claim_pending_scratchpad(window->id);
 }
 
 // Live admission and batch adoption share preparation and geometry resolution.
@@ -407,35 +407,6 @@ void State::transient(xcb_window_t id, xcb_window_t parent)
                 geometry(id, resolve_geometry(id, { floating->geometry, parent }, std::nullopt));
     }
     reconcile_metadata(id);
-}
-
-// Exec handoff
-
-void State::restore_graph(restart::Snapshot const& snapshot)
-{
-    mutated();
-    monitors_ = snapshot.monitors;
-    focused_monitor_ = snapshot.focused_monitor;
-    for (auto& [id, client] : clients_) forget_missing_tile_slot(client);
-    rebind();
-    // Filter only after merging: surviving workspace preferences have precedence
-    // over incoming ones, even when their former target disappeared during exec.
-    for (auto& monitor : monitors_)
-        for (auto& workspace : monitor.workspaces)
-        {
-            std::erase_if(workspace.windows, [&](auto id) { return !find(id); });
-            auto const* preferred = find(workspace.preferred_tile);
-            if (!preferred || preferred->iconic)
-                workspace.preferred_tile = XCB_NONE;
-        }
-    named_scratchpads_ = snapshot.named_scratchpads;
-    for (auto& slot : named_scratchpads_)
-        if (slot.window && !find(*slot.window))
-            slot.window = XCB_NONE;
-    reconcile_scratchpads();
-    for (auto window : snapshot.pool)
-        if (find(window))
-            pool_scratchpad(window);
 }
 
 } // namespace lwm

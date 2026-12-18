@@ -91,11 +91,11 @@ WorkspaceList workspace_list(State const& state)
     return list;
 }
 
-WindowList window_list(State const& state, auto const& clients)
+WindowList window_list(State const& state)
 {
     WindowList list{ state.active_window(), { } };
-    list.windows.reserve(clients.size());
-    for (auto const* c : clients)
+    list.windows.reserve(state.clients().size());
+    for (auto const* c : state.clients_by_order())
         list.windows.push_back({ c->id,
                                  c->monitor,
                                  c->workspace,
@@ -117,11 +117,6 @@ ScratchpadList scratchpad_list(State const& state)
     for (auto const& slot : state.named_scratchpads())
         list.named.push_back({ slot.name, slot.claimed_window(), slot.pending_launch() });
     return list;
-}
-
-std::string snapshot_json(State const& state, auto const& clients)
-{
-    return json(StateView{ workspace_list(state), window_list(state, clients), scratchpad_list(state) });
 }
 
 } // namespace
@@ -163,19 +158,19 @@ std::string WindowManager::handle_request(std::string_view text)
         case command::Query::WorkspaceList:
             return ok(json(workspace_list(state_)));
         case command::Query::WindowList:
-            return ok(json(window_list(state_, state_.clients_by_order())));
+            return ok(json(window_list(state_)));
         case command::Query::ScratchpadList:
             return ok(json(scratchpad_list(state_)));
         case command::Query::State:
-            return ok(snapshot_json(state_, state_.clients_by_order()));
+            return ok(state_json());
     }
     std::unreachable();
 }
 
 // The exposed state, also published as _LWM_STATE for watchers.
-std::string WindowManager::state_json(std::span<State::Projected const> clients) const
+std::string WindowManager::state_json() const
 {
-    return snapshot_json(state_, clients | std::views::transform(&State::Projected::client));
+    return json(StateView{ workspace_list(state_), window_list(state_), scratchpad_list(state_) });
 }
 
 } // namespace lwm

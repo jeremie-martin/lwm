@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cstdint>
 #include <limits>
@@ -114,16 +115,8 @@ struct Strut
     bool operator==(Strut const&) const = default;
 };
 
-/// Edge monitor indices for _NET_WM_FULLSCREEN_MONITORS geometry.
-struct FullscreenMonitors
-{
-    uint32_t top = 0;
-    uint32_t bottom = 0;
-    uint32_t left = 0;
-    uint32_t right = 0;
-
-    bool operator==(FullscreenMonitors const&) const = default;
-};
+/// _NET_WM_FULLSCREEN_MONITORS: the heads at the top, bottom, left and right edges.
+using FullscreenMonitors = std::array<uint32_t, 4>;
 
 /// Mutually exclusive _NET_WM_STATE_ABOVE / _BELOW preference.
 enum class LayerHint

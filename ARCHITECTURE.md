@@ -65,12 +65,12 @@ everything the model needs:
   warping the pointer, restarting, or reloading the file.
 
 Observation is pipelined. `observe()` checks attributes, subscribes every manageable
-window before reading identity, then lets `State::Admission::role()` choose the remaining reads.
+window before reading identity, then lets `State::role()` choose the remaining reads.
 Each stage costs a fixed number of round trips
 per batch. Property notifications use the same decoders. No X-reading callback enters
 the model, and the shell does not retain a role alongside the observation.
-During startup the same temporary admission index serves role lookup and
-restoration. It borrows the snapshot only for the duration of the scan.
+A restart installs the predecessor's snapshot with `State::restore()` before the
+scan, so the registry itself answers which windows already have a role.
 
 The pointer grab is an effect derived from the model: the shell acquires it before a
 drag starts and completion releases it once the model no longer has a drag, whether
@@ -143,7 +143,7 @@ answer and a geometry notification for its window.
    visibility used to check eligibility.
    Release the pointer if no drag remains.
 3. Freeze `State`. Project each client in registration order, including a tiled
-   drag preview. Root publication reuses this order for the client list and IPC.
+   drag preview.
 4. Hide, configure and map clients; acknowledge ConfigureRequests; commit explicit
    focus; publish client and fixture properties, root properties when the revision
    changed, and stacking; withdraw removed windows, releasing LWM's grab and event
@@ -180,21 +180,24 @@ never overrides another stop.
 
 Roles follow identity first: a predecessor's saved fixtures keep their role and saved
 clients stay clients; only newcomers choose a role from their window type.
-`classify()` registers fixtures and surviving clients directly and reserves a
-registration rank for each newcomer. During adoption the only pending input for a
-newcomer is its observation and rank. After restoring the workspace graph,
-`install()` builds each client in place on the selected desktop. Initial state
-atoms use the same add operation as subsequent requests. A surviving client's
-observed fullscreen state uses idempotent assignment to preserve claim priority.
+`restore()` installs a predecessor's private intent whole: clients, fixtures, the
+workspace graph, focus and scratchpad records. `adopt()` then reconciles it with the
+scene: survivors take the application's current properties, fixtures their
+reservations, and each newcomer reserves a registration rank. Only then is the graph
+rebound to the outputs, and windows that vanished leave through the same `erase()`
+as a destroyed window. `install()` builds each newcomer in place on the selected
+desktop. Initial state atoms use the same add operation as subsequent requests. A
+surviving client's observed fullscreen state uses idempotent assignment to preserve
+claim priority.
 
 - `admit()` handles a live map: register, place, focus when on the focused monitor
   and eligible, then claim a matching named scratchpad. An unrequested scratchpad
   match starts hidden and floating, so it neither tiles nor takes focus first.
 - `adopt()` handles startup: register the whole scene (so every dock reservation
-  shapes the workareas), restore a valid predecessor graph, resolve newcomer
+  shapes the workareas), rebind a restored graph, resolve newcomer
   placement and rule effects in parent order, then resolve floating frames against
   the completed tiled scene. Both passes visit each newcomer at most once, even with malformed
-  cycles. This is the sole startup/restart entry point; graph restoration is private.
+  cycles. It is the sole startup entry point, with or without a restored graph.
   The application's state decides which survivors are fullscreen; surviving claims
   keep their saved ranks, and claims made during adoption rank after them in
   observation order. It selects the pointer's monitor on a cold start, chooses focus, and
@@ -410,9 +413,9 @@ adoption ignores application `HIDDEN` atoms; only accepted private intent restor
 LWM's hiding.
 Schema changes bump `restart::format`; there is no migration.
 
-Restoration overlays saved intent on surviving observations, installs the saved
-graph, rebinds it to discovered outputs through the live topology code (folding fewer
-workspaces into the last), filters vanished clients, admits newcomers on the restored
+Restoration installs the saved graph, overlays surviving observations on it, rebinds
+it to discovered outputs through the live topology code (folding fewer workspaces
+into the last), erases vanished clients, admits newcomers on the restored
 current workspace unless a desktop hint places them, keeps surviving fullscreen claims
 before new ones, and restores scratchpad state. The pointer selects the initial
 monitor only when no predecessor handed over.
@@ -434,8 +437,8 @@ teardown-related BadWindow/BadDrawable errors are DEBUG.
 Types prevent mode/storage disagreement, fixture placement and simultaneous
 Above/Below preferences. `invariants::validate()` checks the persistent graph (valid
 placement, nonempty frames, exact tiled membership, unique identities and ranks,
-consistent fullscreen claims, exclusive scratchpad ownership, a managed active window), then live facts:
-registry bounds, fullscreen flags, iconic preferences and focus eligibility. Debug
+consistent fullscreen claims, exclusive scratchpad ownership, no hidden tile preference, a managed
+active window), then live facts: registry bounds, fullscreen flags and focus eligibility. Debug
 builds check on event-loop entry and after every completed operation, aborting on
 violation. Model invariants do not establish X delivery or ordering; integration tests
 cover those.

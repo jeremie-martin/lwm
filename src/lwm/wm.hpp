@@ -135,13 +135,13 @@ private:
     // wm_observe.cpp: X reads. Requests are pipelined; decoders are shared by
     // batch admission and single-property updates.
     // Adoption requires viewability.
-    std::vector<WindowObservation> observe(std::span<xcb_window_t const> windows, State::Admission const* adoption = nullptr);
+    std::vector<WindowObservation> observe(std::span<xcb_window_t const> windows, bool adopting = false);
     bool supports_protocol(xcb_window_t window, xcb_atom_t protocol) const;
     uint32_t read_user_time(xcb_window_t window) const;
     void handle_property_notify(xcb_property_notify_event_t const& event);
 
     // wm_manage.cpp: admission adapters
-    void scan_existing_windows(bool restarted, State::Admission const& admission);
+    void scan_existing_windows(bool restarted);
     void manage(WindowObservation const& observed);
     void restore_clients(); ///< Move hidden clients back on screen before releasing X
 
@@ -165,7 +165,7 @@ private:
     void publish_properties(Client const& client, Output& output);
     void publish_urgency(Client const& client, Output& output);
     void publish_fixtures();
-    void publish_root(std::span<State::Projected const> clients);
+    void publish_root();
     std::optional<uint32_t> restack(std::span<State::Projected const> clients, bool reassert);
     void restore_withdrawn(xcb_window_t window, State::Presentation const& presentation);
     void unmanage(xcb_window_t window, bool restore);
@@ -199,7 +199,7 @@ private:
     // wm_ipc.cpp
     void handle_command(xcb_window_t requester);
     std::string handle_request(std::string_view text);
-    std::string state_json(std::span<State::Projected const> clients) const;
+    std::string state_json() const;
 
     // wm_restart.cpp
     std::pair<bool, std::optional<restart::Snapshot>> release_predecessor();

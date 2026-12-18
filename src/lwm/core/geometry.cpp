@@ -125,7 +125,7 @@ Geometry State::fullscreen_geometry(Client const& client) const
 {
     std::inplace_vector<Geometry, 4> edges;
     if (auto const& spec = client.fullscreen_monitors)
-        for (auto index : { spec->top, spec->bottom, spec->left, spec->right })
+        for (auto index : *spec)
             if (index < topology_.outputs.size())
                 edges.push_back(topology_.outputs[index].geometry);
     return bounds(edges).value_or(monitors_[client.monitor].geometry);

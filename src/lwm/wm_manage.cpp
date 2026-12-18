@@ -17,16 +17,16 @@ void WindowManager::restore_clients()
     publish_clients(clients);
 }
 
-void WindowManager::scan_existing_windows(bool restarted, State::Admission const& admission)
+void WindowManager::scan_existing_windows(bool restarted)
 {
     // Every managed client is mapped, so an unmapped one has withdrawn.
-    auto windows = observe(root_children(), &admission);
+    auto windows = observe(root_children(), true);
 
     std::optional<std::pair<int16_t, int16_t>> pointer;
     if (!restarted)
         if (auto query = reply(xcb_query_pointer_reply(conn_.get(), xcb_query_pointer(conn_.get(), conn_.screen()->root), nullptr)))
             pointer = { query->root_x, query->root_y };
-    state_.adopt(windows, admission, pointer);
+    state_.adopt(windows, pointer);
     for (auto const& window : windows) manage(window);
 }
 

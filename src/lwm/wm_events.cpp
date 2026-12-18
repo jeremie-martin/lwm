@@ -307,10 +307,7 @@ void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
     {
         answer_property(e.window, e.type);
         owed_.configure = e.window;
-        state_.fullscreen_monitors(
-            e.window,
-            FullscreenMonitors{ data[0], data[1], data[2], data[3] }
-        );
+        state_.fullscreen_monitors(e.window, FullscreenMonitors{ data[0], data[1], data[2], data[3] });
     }
     else if (e.type == ewmh->_NET_WM_STATE && client && data[0] <= XCB_EWMH_WM_STATE_TOGGLE)
     {
