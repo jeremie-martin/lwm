@@ -83,10 +83,12 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
     {
         case XCB_CONFIGURE_NOTIFY:
         {
+            auto const& e = reinterpret_cast<xcb_configure_notify_event_t const&>(event);
+            // The root's own notification is all that announces redefined RandR monitors.
+            monitors_dirty_ |= e.window == conn_.screen()->root;
             // A mismatch is usually LWM's own superseded configure, but may be an
             // external change: forget the written geometry so the next publication
             // rewrites it, without forcing one now.
-            auto const& e = reinterpret_cast<xcb_configure_notify_event_t const&>(event);
             State::Presentation observed{ { e.x, e.y, e.width, e.height }, e.border_width };
             if (auto it = outputs_.find(e.window); it != outputs_.end() && it->second.presentation != observed)
                 it->second.presentation.reset();

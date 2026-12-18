@@ -120,6 +120,10 @@ LWM_TEST_REQUIRE_X11=1 LWM_TEST_XSERVER=Xorg build/debug/tests/lwm_tests '[multi
 ```
 
 This uses [tests/xorg-dummy.conf](tests/xorg-dummy.conf), with no physical devices.
+The harness runs the unwrapped server binary where a distribution's console-only
+wrapper would refuse (`/usr/lib/xorg/Xorg` on Debian, `/usr/lib/Xorg` on Arch).
+The default run covers two monitors on any server through `xrandr --setmonitor`,
+which splits the single Xvfb output.
 It covers output add/reorder/remove/return and state rebinding, not real drivers
 or every cross-monitor interaction.
 

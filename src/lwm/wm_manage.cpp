@@ -36,20 +36,18 @@ void WindowManager::scan_existing_windows(bool restarted)
 void WindowManager::manage(WindowObservation const& observed)
 {
     auto window = observed.id;
-    if (auto const* fixture = state_.find_fixture(window))
-    {
-        if (fixture->role == WindowRole::Desktop)
-        {
-            // Desktops start below every sibling, not just below managed clients.
-            uint32_t below = XCB_STACK_MODE_BELOW;
-            xcb_configure_window(conn_.get(), window, XCB_CONFIG_WINDOW_STACK_MODE, &below);
-        }
-        outputs_[window].mapped = observed.mapped;
-        return;
-    }
     if (!state_.find(window))
     {
-        release_window(window);
+        // Fixtures and popups keep their own geometry, so they map at once. A fixture
+        // is tracked until it withdraws; a popup keeps nothing of LWM's.
+        auto const* fixture = state_.find_fixture(window);
+        if (fixture)
+            outputs_.try_emplace(window);
+        else
+            release_window(window);
+        // Desktops start below every sibling, not just below managed clients.
+        if (uint32_t below = XCB_STACK_MODE_BELOW; fixture && fixture->role == WindowRole::Desktop)
+            xcb_configure_window(conn_.get(), window, XCB_CONFIG_WINDOW_STACK_MODE, &below);
         if (!observed.mapped)
             xcb_map_window(conn_.get(), window);
         return;

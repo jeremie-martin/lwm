@@ -62,27 +62,23 @@ private:
     // changed field to reconcile it. Domain decisions must use State, not caches.
     struct Output
     {
-        bool mapped = false;
+        bool mapped = false; ///< Clients map once their first geometry is submitted
         std::optional<State::Presentation> presentation; ///< Last submitted server rectangle and border
         std::optional<uint32_t> border_color;
         std::optional<bool> urgent; ///< Urgency mirrored into the application's WM_HINTS
     };
-
-    using StateUpdates = std::vector<std::pair<xcb_window_t, WindowStates>>;
 
     Connection conn_;
     Ewmh ewmh_;
     Atoms atoms_{ };
     State state_;
     std::unordered_map<xcb_window_t, Output> outputs_;
-    // Last submitted bytes (nullopt records deletion), or the owned EWMH states
-    // successfully merged into a shared property. Neither records refused writes.
+    // Last submitted bytes (nullopt records deletion); refused writes are not recorded.
     // An unknown property is always written, so a fresh WM replaces stale values.
-    // The sequence is LWM's write, or the read that found the value current: a
-    // notification carrying a later one is another client's change.
+    // A notification carrying a later sequence than LWM's write is another client's change.
     struct Published
     {
-        std::variant<std::optional<std::string>, WindowStates> value;
+        std::optional<std::string> value;
         uint32_t sequence = 0;
     };
     std::map<std::pair<xcb_window_t, xcb_atom_t>, Published> properties_;
@@ -97,8 +93,7 @@ private:
     std::set<std::pair<xcb_window_t, xcb_atom_t>> property_replies_;
     bool restack_requested_ = false;
     bool monitors_dirty_ = false;
-    // Republish window properties a client rewrote (urgency hints, shared
-    // _NET_WM_STATE). State changes are tracked by revision.
+    // Republish the urgency hint a client rewrote. State changes are tracked by revision.
     bool republish_properties_ = false;
     uint64_t published_revision_ = UINT64_MAX;
 
@@ -129,7 +124,6 @@ private:
     void defer_queued_events();
     void sync_events();
     std::vector<xcb_window_t> root_children();
-    std::vector<xcb_window_t> root_children(xcb_query_tree_cookie_t cookie);
     void dispatch_event(xcb_generic_event_t const& event);
     std::expected<void, std::string> reload_config(std::string_view source);
     bool launch_program(std::vector<std::string> const& command, std::string_view source);
@@ -168,19 +162,11 @@ private:
         uint8_t format,
         std::optional<std::string_view> bytes
     );
-    bool states_current(Client const& client) const;
-    void publish_states(StateUpdates const& updates);
-    void publish_properties(Client const& client, Output& output, StateUpdates& updates);
+    void publish_properties(Client const& client, Output& output);
     void publish_urgency(Client const& client, Output& output);
     void publish_fixtures();
     void publish_root();
-    struct StackingRepair
-    {
-        std::vector<xcb_window_t> order;
-        xcb_query_tree_cookie_t tree;
-    };
-    std::optional<StackingRepair> request_stacking(State::FullscreenVisibility const& fullscreen, bool reassert);
-    std::optional<uint32_t> restack(StackingRepair const& repair);
+    std::optional<uint32_t> restack(State::FullscreenVisibility const& fullscreen, bool reassert);
     void restore_withdrawn(xcb_window_t window, State::Presentation const& presentation);
     std::vector<xcb_window_t> withdraw_removed();
     // Drops LWM's button grab and event selection on a window it no longer tracks.

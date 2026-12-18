@@ -106,11 +106,9 @@ WindowStates Ewmh::states(std::span<xcb_atom_t const> atoms) const
     return states;
 }
 
-std::vector<xcb_atom_t>
-Ewmh::merge_states(std::span<xcb_atom_t const> observed, WindowStates enabled) const
+std::vector<xcb_atom_t> Ewmh::atoms(WindowStates enabled) const
 {
-    std::vector<xcb_atom_t> atoms(observed.begin(), observed.end());
-    std::erase_if(atoms, [&](xcb_atom_t atom) { return std::ranges::contains(state_atoms_, atom); });
+    std::vector<xcb_atom_t> atoms;
     for (size_t i = 0; i < state_atoms_.size(); ++i)
         if (enabled.has(static_cast<WindowState>(i)))
             atoms.push_back(state_atoms_[i]);

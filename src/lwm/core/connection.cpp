@@ -17,8 +17,9 @@ Connection::Connection()
     auto cookie = xcb_randr_query_version(conn_.get(), XCB_RANDR_MAJOR_VERSION, XCB_RANDR_MINOR_VERSION);
     auto version = reply(xcb_randr_query_version_reply(conn_.get(), cookie, nullptr));
     auto const* extension = xcb_get_extension_data(conn_.get(), &xcb_randr_id);
-    if (!version || !extension || !extension->present)
-        throw std::runtime_error("The X server lacks the RandR extension");
+    if (!version || !extension || !extension->present
+        || std::pair{ version->major_version, version->minor_version } < std::pair{ 1U, 5U })
+        throw std::runtime_error("The X server lacks RandR 1.5");
     randr_event_base_ = extension->first_event;
 }
 

@@ -14,6 +14,19 @@ Monitor monitor(std::string name, int16_t x = 0)
     return m;
 }
 }
+TEST_CASE("Monitors are numbered left to right while head indices keep the server order", "[hotplug][monitor]")
+{
+    auto state = test::state();
+    // The server lists the primary first, here the right-hand monitor.
+    test::outputs(state, { test::output("right", 1000), test::output("left") });
+    CHECK(state.monitors()[0].name == "left");
+    CHECK(state.monitors()[1].name == "right");
+    test::add(state, 1);
+    state.fullscreen(1, true);
+    state.fullscreen_monitors(1, FullscreenMonitors{ 0, 0, 0, 0 });
+    CHECK(state.frame(state.require(1)) == Geometry{ 1000, 0, 1000, 800 });
+}
+
 TEST_CASE("Output reconciliation preserves complete surviving workspace state", "[hotplug][monitor]")
 {
     auto state = test::state(2);
@@ -25,7 +38,7 @@ TEST_CASE("Output reconciliation preserves complete surviving workspace state", 
     state.switch_workspace(0, 2).value();
     state.layout(0, LayoutStrategy::Monocle);
     state.ratio(0, SplitAddress{ 1 }, 0.3);
-    test::outputs(state, { test::output("B"), test::output("A", -1000), test::output("C", 1000) });
+    test::outputs(state, { test::output("B", -2000), test::output("A", -1000), test::output("C", 1000) });
     auto const& restored = state.monitors()[1].workspaces[2];
     CHECK(state.monitors()[1].name == "A");
     CHECK(restored.windows == std::vector<xcb_window_t>{ 10, 20 });
@@ -164,25 +177,13 @@ TEST_CASE("Root extent changes reconcile only the workarea-dependent interaction
     }
     state.settle();
     // This extent does not move the reservation's right boundary.
-    state.replace_topology(
-        {
-            { test::output("M0") },
-            { 0, 0, 1000, 900 },
-            { test::output("M0").geometry }
-    }
-    );
+    state.replace_topology({ { test::output("M0") }, { 0, 0, 1000, 900 } });
     CHECK(state.working_area(state.monitors()[0]).width == 900);
     state.settle();
     REQUIRE(state.drag());
     auto revision = state.revision();
     // Enlarging the root moves its right edge beyond the unchanged output.
-    state.replace_topology(
-        {
-            { test::output("M0") },
-            { 0, 0, 1200, 900 },
-            { test::output("M0").geometry }
-    }
-    );
+    state.replace_topology({ { test::output("M0") }, { 0, 0, 1200, 900 } });
     CHECK(state.working_area(state.monitors()[0]).width == 1000);
     CHECK(state.revision() > revision);
     state.settle();

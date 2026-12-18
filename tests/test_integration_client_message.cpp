@@ -163,7 +163,7 @@ TEST_CASE("Integration: client message to invalid window ID is ignored", "[integ
 }
 
 TEST_CASE(
-    "Integration: refused shared state publication recovers when foreign atoms shrink",
+    "Integration: LWM owns _NET_WM_STATE and replaces what a client wrote there",
     "[integration][client_message][ewmh]"
 )
 {
@@ -183,26 +183,16 @@ TEST_CASE(
         xcb_change_property(conn.get(), XCB_PROP_MODE_APPEND, window, net_wm_state, XCB_ATOM_ATOM, 32, foreign.size(), foreign.data());
         words += foreign.size();
     }
-    // Activation reasserts focus, which merges LWM's atoms with the foreign ones.
+    // Activation reasserts focus, which rewrites the states LWM publishes.
     xcb_window_t other = create_window(conn, 10, 10, 200, 150);
     map_window(conn, other);
     REQUIRE(wait_for_active_window(conn, other, kTimeout));
     send_client_message(conn, window, intern_atom(conn.get(), "_NET_ACTIVE_WINDOW"), 2, XCB_CURRENT_TIME);
     REQUIRE(wait_for_active_window(conn, window, kTimeout));
-    auto alive = run_lwmctl(test_env->wm, { "version" });
-    REQUIRE(alive);
-    CHECK(alive->exit_code == 0);
     auto sticky = intern_atom(conn.get(), "_NET_WM_STATE_STICKY");
     send_client_message(conn, window, net_wm_state, 1, sticky);
-    observe_title_after_events(conn, window);
-    REQUIRE(property_has_atom(conn.get(), window, net_wm_state, foreign.front()));
-    CHECK_FALSE(property_has_atom(conn.get(), window, net_wm_state, sticky));
-    // Keep a foreign atom but remove the oversized portion. No focus or state
-    // command reasserts the missing sticky value: the property change retries it.
-    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, window, net_wm_state, XCB_ATOM_ATOM, 32, 1, foreign.data());
-    xcb_flush(conn.get());
     REQUIRE(wait_for_condition([&] { return property_has_atom(conn.get(), window, net_wm_state, sticky); }, kTimeout));
-    CHECK(property_has_atom(conn.get(), window, net_wm_state, foreign.front()));
+    CHECK_FALSE(property_has_atom(conn.get(), window, net_wm_state, foreign.front()));
     CHECK(property_has_atom(conn.get(), window, net_wm_state, intern_atom(conn.get(), "_NET_WM_STATE_FOCUSED")));
     // Withdrawal deletes the published state and desktop, as EWMH requires, and
     // forgets its publication; remapping starts from the application's own state.
@@ -224,7 +214,6 @@ TEST_CASE(
         kTimeout
     ));
     CHECK_FALSE(property_has_atom(conn.get(), window, net_wm_state, sticky));
-    CHECK_FALSE(property_has_atom(conn.get(), window, net_wm_state, foreign.front()));
     CHECK_FALSE(get_window_property_cardinal(conn.get(), window, intern_atom(conn.get(), "_NET_WM_DESKTOP")));
     map_window(conn, window);
     REQUIRE(wait_for_active_window(conn, window, kTimeout));

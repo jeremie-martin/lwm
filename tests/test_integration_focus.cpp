@@ -1499,7 +1499,7 @@ TEST_CASE("Integration: unchanged stacking policy repairs an external server res
 }
 
 TEST_CASE(
-    "Integration: focus preserves unknown state atoms and reasserts unchanged focus",
+    "Integration: focus replaces client-written state atoms and reasserts unchanged focus",
     "[integration][focus][ewmh]"
 )
 {
@@ -1524,8 +1524,8 @@ TEST_CASE(
         REQUIRE(result->exit_code == 0);
         CHECK(has_state(conn, target, focused));
         CHECK_FALSE(has_state(conn, target == a ? b : a, focused));
-        CHECK(has_state(conn, a, unknown));
-        CHECK(has_state(conn, b, unknown));
+        CHECK_FALSE(has_state(conn, a, unknown));
+        CHECK_FALSE(has_state(conn, b, unknown));
     }
     set_initial_window_state(conn, b, { unknown });
     xcb_set_input_focus(conn.get(), XCB_INPUT_FOCUS_POINTER_ROOT, conn.root(), XCB_CURRENT_TIME);
@@ -1536,7 +1536,7 @@ TEST_CASE(
     REQUIRE(result->exit_code == 0);
     REQUIRE(wait_for_x_input_focus(conn, b, kTimeout));
     CHECK(has_state(conn, b, focused));
-    CHECK(has_state(conn, b, unknown));
+    CHECK_FALSE(has_state(conn, b, unknown));
     destroy_window(conn, a);
     destroy_window(conn, b);
 }

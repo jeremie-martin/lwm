@@ -27,8 +27,7 @@ public:
 
     // Decode the _NET_WM_STATE atoms LWM understands.
     WindowStates states(std::span<xcb_atom_t const> atoms) const;
-    // Replace the atoms LWM understands, preserving other parties' atoms.
-    std::vector<xcb_atom_t> merge_states(std::span<xcb_atom_t const> observed, WindowStates enabled) const;
+    std::vector<xcb_atom_t> atoms(WindowStates enabled) const;
 
     // First recognized _NET_WM_WINDOW_TYPE atom, or Normal.
     WindowType window_type(std::span<xcb_atom_t const> atoms) const;

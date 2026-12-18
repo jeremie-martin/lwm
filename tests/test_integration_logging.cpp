@@ -337,7 +337,7 @@ F7 = ["/definitely/missing/lwm-application", "private-argument"]
         diagnostics.find("Launch failed: source=keybind executable=/definitely/missing/lwm-application")
         != std::string::npos
     );
-    REQUIRE(diagnostics.find("stage=spawn code=" + std::to_string(ENOENT)) != std::string::npos);
+    REQUIRE(diagnostics.find("code=" + std::to_string(ENOENT)) != std::string::npos);
     REQUIRE(diagnostics.find("private-argument") == std::string::npos);
     auto ping = run_lwmctl(wm, { "version" });
     REQUIRE(ping);

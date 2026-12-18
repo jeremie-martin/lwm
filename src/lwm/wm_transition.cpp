@@ -39,16 +39,12 @@ void WindowManager::complete_transition()
         // Explicit focus reasserts the focused state even if a client rewrote it.
         properties_.erase({ state_.active_window(), ewmh_.get()->_NET_WM_STATE });
     }
-    // The tree query rides on the shared-state round trip.
-    auto stacking = request_stacking(fullscreen, focus_request);
-    StateUpdates states;
     for (auto const& projected : clients)
-        publish_properties(*projected.client, outputs_.at(projected.client->id), states);
-    publish_states(states);
+        publish_properties(*projected.client, outputs_.at(projected.client->id));
     publish_fixtures();
     if (revised)
         publish_root();
-    auto restacked = stacking ? restack(*stacking) : std::nullopt;
+    auto restacked = restack(fullscreen, focus_request);
     auto withdrawn = withdraw_removed();
     // One round trip after every move collects the crossings it caused and any
     // property a withdrawn client rewrote.
@@ -169,7 +165,7 @@ bool WindowManager::publish(
 )
 {
     auto [it, inserted] = properties_.try_emplace({ window, property });
-    auto const& previous = std::get<std::optional<std::string>>(it->second.value);
+    auto const& previous = it->second.value;
     if (!inserted && (previous && bytes ? *previous == *bytes : !previous && !bytes))
         return false;
     auto sequence = write_property(window, property, type, format, bytes);
@@ -220,42 +216,8 @@ bool WindowManager::publish(xcb_window_t window, xcb_atom_t property, xcb_atom_t
     );
 }
 
-bool WindowManager::states_current(Client const& client) const
-{
-    auto it = properties_.find({ client.id, ewmh_.get()->_NET_WM_STATE });
-    auto* cached = it == properties_.end() ? nullptr : std::get_if<WindowStates>(&it->second.value);
-    return cached && *cached == published_states(client, client.id == state_.active_window());
-}
-
-// Shared properties are read in a batch. Cache only owned values, after observing
-// the desired value or submitting it; foreign atoms never enter the cache.
-void WindowManager::publish_states(StateUpdates const& updates)
-{
-    auto property = ewmh_.get()->_NET_WM_STATE;
-    std::vector<xcb_get_property_cookie_t> cookies;
-    for (auto const& [window, enabled] : updates)
-        cookies.push_back(xproperty::request(conn_.get(), window, property, XCB_ATOM_ATOM, UINT32_MAX));
-    for (size_t i = 0; i < updates.size(); ++i)
-    {
-        auto [window, enabled] = updates[i];
-        auto reply = xproperty::receive(conn_.get(), cookies[i]);
-        auto previous = xproperty::words(reply, XCB_ATOM_ATOM);
-        auto atoms = ewmh_.merge_states(previous, enabled);
-        auto bytes = atoms.empty()
-            ? std::nullopt
-            : std::optional<std::string_view>{
-                  { reinterpret_cast<char const*>(atoms.data()), atoms.size() * sizeof(xcb_atom_t) }
-        };
-        auto sequence = std::ranges::equal(atoms, previous) && !property_replies_.contains({ window, property })
-            ? std::optional{ cookies[i].sequence }
-            : write_property(window, property, XCB_ATOM_ATOM, 32, bytes);
-        if (sequence)
-            properties_[{ window, property }] = { ewmh_.states(atoms), *sequence };
-    }
-}
-
 // Per-window properties.
-void WindowManager::publish_properties(Client const& client, Output& output, StateUpdates& updates)
+void WindowManager::publish_properties(Client const& client, Output& output)
 {
     auto* e = ewmh_.get();
     xcb_window_t id = client.id;
@@ -286,8 +248,8 @@ void WindowManager::publish_properties(Client const& client, Output& output, Sta
     }
     else
         publish(id, e->_NET_WM_FULLSCREEN_MONITORS, XCB_ATOM_CARDINAL, 32, std::nullopt);
-    if (!states_current(client))
-        updates.emplace_back(id, published_states(client, id == state_.active_window()));
+    // LWM owns _NET_WM_STATE while it manages a window, as EWMH specifies.
+    publish(id, e->_NET_WM_STATE, XCB_ATOM_ATOM, ewmh_.atoms(published_states(client, id == state_.active_window())));
 }
 
 // Mirrors urgency into ICCCM WM_HINTS for panels that read it.
@@ -316,11 +278,6 @@ void WindowManager::publish_fixtures()
         uint32_t const wm_state[] = { XCB_ICCCM_WM_STATE_NORMAL, 0 };
         publish(id, atoms_.wm_state, atoms_.wm_state, wm_state);
         publish(id, atoms_.lwm_window_class, ewmh_.get()->UTF8_STRING, 8, fixture_role_str(fixture.role));
-        if (auto& output = outputs_[id]; !output.mapped)
-        {
-            xcb_map_window(conn_.get(), id);
-            output.mapped = true;
-        }
     }
 }
 
@@ -387,24 +344,16 @@ void WindowManager::publish_root()
 
 // A changed desired order, a forwarded restack, or an explicit focus request
 // queries the tree to repair the server order, including external restacks.
-// Other operations leave an unchanged order alone.
-std::optional<WindowManager::StackingRepair>
-WindowManager::request_stacking(State::FullscreenVisibility const& fullscreen, bool reassert)
+// Other operations leave an unchanged order alone. Returns the first restack's
+// request sequence, if any.
+std::optional<uint32_t> WindowManager::restack(State::FullscreenVisibility const& fullscreen, bool reassert)
 {
     auto order = stacking::compute_order(state_, fullscreen);
-    auto root = conn_.screen()->root;
-    if (!publish(root, ewmh_.get()->_NET_CLIENT_LIST_STACKING, XCB_ATOM_WINDOW, order) && !restack_requested_ && !reassert)
+    bool changed = publish(conn_.screen()->root, ewmh_.get()->_NET_CLIENT_LIST_STACKING, XCB_ATOM_WINDOW, order);
+    if ((!changed && !restack_requested_ && !reassert) || order.size() < 2)
         return std::nullopt;
-    if (order.size() < 2)
-        return std::nullopt;
-    return StackingRepair{ std::move(order), xcb_query_tree(conn_.get(), root) };
-}
-
-// Returns the first restack's request sequence, if any.
-std::optional<uint32_t> WindowManager::restack(StackingRepair const& repair)
-{
     std::optional<uint32_t> first;
-    for (auto const& move : stacking::plan_moves(root_children(repair.tree), repair.order))
+    for (auto const& move : stacking::plan_moves(root_children(), order))
     {
         uint32_t values[] = { move.sibling, move.mode };
         auto request = xcb_configure_window(

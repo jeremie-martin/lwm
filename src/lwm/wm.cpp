@@ -10,7 +10,6 @@
 #include <spawn.h>
 #include <unistd.h>
 #include <xcb/xcb_icccm.h>
-#include <xcb/xinerama.h>
 
 namespace lwm {
 
@@ -182,65 +181,31 @@ void WindowManager::grab_keys()
 
 // Topology
 
+// RandR monitors are what the user sees: one per enabled output, cloned outputs as
+// one, and any defined with `xrandr --setmonitor`. The server lists the primary
+// first, the order of the Xinerama heads it derives from them.
 Topology WindowManager::discover_topology()
 {
+    auto* c = conn_.get();
+    auto const* screen = conn_.screen();
+    auto root = read_window_geometry(screen->root);
     Topology topology;
-    auto root = read_window_geometry(conn_.screen()->root);
-    topology.screen = { 0, 0, root ? root->width : conn_.screen()->width_in_pixels, root ? root->height : conn_.screen()->height_in_pixels };
-    auto& outputs = topology.outputs;
-    auto resources = reply(xcb_randr_get_screen_resources_current_reply(
-        conn_.get(),
-        xcb_randr_get_screen_resources_current(conn_.get(), conn_.screen()->root),
-        nullptr
-    ));
-    if (!resources)
-        LWM_LOG_WARN_LIMIT(std::chrono::seconds(5), "randr: screen resources unavailable; using one monitor");
-    int count = resources ? xcb_randr_get_screen_resources_current_outputs_length(resources.get()) : 0;
-    auto* ids = resources ? xcb_randr_get_screen_resources_current_outputs(resources.get()) : nullptr;
-    for (int i = 0; i < count; ++i)
+    topology.screen = { 0, 0, root ? root->width : screen->width_in_pixels, root ? root->height : screen->height_in_pixels };
+    auto monitors = reply(xcb_randr_get_monitors_reply(c, xcb_randr_get_monitors(c, screen->root, true), nullptr));
+    if (!monitors)
+        LWM_LOG_WARN_LIMIT(std::chrono::seconds(5), "randr: monitors unavailable; using one monitor");
+    for (auto it = xcb_randr_get_monitors_monitors_iterator(monitors.get()); monitors && it.rem; xcb_randr_monitor_info_next(&it))
     {
-        auto output = reply(xcb_randr_get_output_info_reply(
-            conn_.get(),
-            xcb_randr_get_output_info(conn_.get(), ids[i], resources->config_timestamp),
-            nullptr
-        ));
-        if (!output)
-        {
-            LWM_LOG_WARN_LIMIT(std::chrono::seconds(5), "randr: output {:#x} unavailable, skipping", ids[i]);
-            continue;
-        }
-        if (output->connection != XCB_RANDR_CONNECTION_CONNECTED || output->crtc == XCB_NONE)
-            continue;
-        std::string name(
-            reinterpret_cast<char*>(xcb_randr_get_output_info_name(output.get())),
-            xcb_randr_get_output_info_name_length(output.get())
-        );
-        auto crtc = reply(xcb_randr_get_crtc_info_reply(
-            conn_.get(),
-            xcb_randr_get_crtc_info(conn_.get(), output->crtc, resources->config_timestamp),
-            nullptr
-        ));
-        if (!crtc || crtc->width == 0 || crtc->height == 0)
-        {
-            LWM_LOG_WARN_LIMIT(std::chrono::seconds(5), "randr: output {} has no usable CRTC, skipping", name);
-            continue;
-        }
-        outputs.push_back({ std::move(name), { crtc->x, crtc->y, crtc->width, crtc->height } });
+        auto const& monitor = *it.data;
+        auto name = reply(xcb_get_atom_name_reply(c, xcb_get_atom_name(c, monitor.name), nullptr));
+        if (name && monitor.width && monitor.height)
+            topology.outputs.push_back({
+                { xcb_get_atom_name_name(name.get()), static_cast<size_t>(xcb_get_atom_name_name_length(name.get())) },
+                { monitor.x, monitor.y, monitor.width, monitor.height },
+            });
     }
-    if (outputs.empty())
-        outputs.push_back({ "default", topology.screen });
-    std::ranges::stable_sort(outputs, { }, [](auto const& output) { return output.geometry.x; });
-    // Servers list Xinerama heads primary first, unlike LWM's monitor order.
-    if (auto const* xinerama = xcb_get_extension_data(conn_.get(), &xcb_xinerama_id); xinerama && xinerama->present)
-        if (auto screens =
-                reply(xcb_xinerama_query_screens_reply(conn_.get(), xcb_xinerama_query_screens(conn_.get()), nullptr)))
-        {
-            auto const* heads = xcb_xinerama_query_screens_screen_info(screens.get());
-            for (int i = 0; i < xcb_xinerama_query_screens_screen_info_length(screens.get()); ++i)
-                topology.heads.push_back({ heads[i].x_org, heads[i].y_org, heads[i].width, heads[i].height });
-        }
-    if (topology.heads.empty())
-        for (auto const& output : outputs) topology.heads.push_back(output.geometry);
+    if (topology.outputs.empty())
+        topology.outputs.push_back({ "default", topology.screen });
     return topology;
 }
 
@@ -328,12 +293,7 @@ void WindowManager::sync_events()
 
 std::vector<xcb_window_t> WindowManager::root_children()
 {
-    return root_children(xcb_query_tree(conn_.get(), conn_.screen()->root));
-}
-
-std::vector<xcb_window_t> WindowManager::root_children(xcb_query_tree_cookie_t cookie)
-{
-    auto tree = reply(xcb_query_tree_reply(conn_.get(), cookie, nullptr));
+    auto tree = reply(xcb_query_tree_reply(conn_.get(), xcb_query_tree(conn_.get(), conn_.screen()->root), nullptr));
     if (!tree)
         return { };
     auto* first = xcb_query_tree_children(tree.get());
@@ -390,28 +350,14 @@ bool WindowManager::launch_program(std::vector<std::string> const& command, std:
     // posix_spawn reports exec failure to the parent. Owned WM descriptors are
     // CLOEXEC; stderr is inherited so the application can report its own errors.
     posix_spawnattr_t attributes;
-    char const* stage = "attributes";
-    int error = posix_spawnattr_init(&attributes);
-    if (!error)
-    {
-        stage = "session";
-        error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
-        pid_t child;
-        if (!error)
-        {
-            stage = "spawn";
-            error = posix_spawnp(&child, argv.front(), nullptr, &attributes, argv.data(), environ);
-        }
-        posix_spawnattr_destroy(&attributes);
-    }
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
+    pid_t child;
+    int error = posix_spawnp(&child, argv.front(), nullptr, &attributes, argv.data(), environ);
+    posix_spawnattr_destroy(&attributes);
     if (error)
         LWM_LOG_ERROR(
-            "Launch failed: source={} executable={} stage={} code={} error={}",
-            source,
-            argv.front(),
-            stage,
-            error,
-            std::strerror(error)
+            "Launch failed: source={} executable={} code={} error={}", source, argv.front(), error, std::strerror(error)
         );
     else
         LWM_LOG_DEBUG("Launched: source={} executable={}", source, argv.front());

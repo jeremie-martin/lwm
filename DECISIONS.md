@@ -267,13 +267,6 @@ State and `_NET_ACTIVE_WINDOW` name the new window. Clicks gain nothing: the rep
 click and LWM's focus leave in the same flush, and a `WM_TAKE_FOCUS` client answers
 after LWM's direct focus.
 
-## Bound shared-state output, not raw input (2026-10-18)
-
-Rejecting `_NET_WM_STATE` from its raw size before merging was rejected: an oversized
-input can contain owned duplicate atoms that merging removes, leaving a valid output.
-Keep the merged-output limit. Reducing repeated oversized reads without changing that
-behavior would require chunk scanning and counting retained foreign atoms.
-
 ## Keep matched-rule actions on clients (2026-10-18)
 
 Metadata updates compare new matching actions with the previous match, applying only
@@ -330,3 +323,30 @@ reasons stand. Wine restores a refused window as if the user had, and activates 
 with a pager request indistinguishable from `xdotool` or rofi; denying such requests
 would break those tools, so a fullscreen game that minimizes on focus loss takes focus
 back. The game's borderless mode is the remedy.
+
+## Own `_NET_WM_STATE` instead of merging it (2026-12-08)
+
+LWM treated `_NET_WM_STATE` as shared with other writers: completion read every changed
+window's property back, replaced the atoms LWM understands, kept the rest, cached
+what it had merged, and retried a write the server would have refused once a later
+change made it fit. EWMH gives the property to the window manager while a window is
+mapped, and clients ask for changes with a message. LWM now publishes its states
+through the plain property cache. This deletes the batched read, the merge, the second kind of cache entry and
+the refused-write retry, and with them a round trip from every focus change:
+`transition_counts.py` reads half as many properties for workspace and sticky
+changes. Lost: an atom LWM does not support, set by a client before mapping, is gone
+after LWM's first write. The 2026-10-18 limit on merged output went with the merge:
+a dozen owned atoms always fit. Revisit only for a consumer that reads a foreign atom
+from a managed window.
+
+## Read topology from RandR 1.5 monitors (2026-12-08)
+
+Discovery walked the screen's outputs and their CRTCs, two round trips each, and asked
+Xinerama for the head order that `_NET_WM_FULLSCREEN_MONITORS` indexes. The server's
+monitor list is that same information, already resolved: one entry per visible area,
+primary first, which is the order its Xinerama emulation reports. Reading it drops the
+`xcb-xinerama` dependency and the second query, makes outputs that mirror one area a
+single monitor instead of two overlapping ones, and honors `xrandr --setmonitor`, so a
+wide panel can be split. `State` sorts monitors left to right and derives the head
+order, where the shell used to sort and pass both. Lost: servers older than RandR 1.5
+(2015), which now fail at startup like servers without RandR.

@@ -123,9 +123,11 @@ private:
         bool nested = requested_server && std::strcmp(requested_server, "Xephyr") == 0;
         bool dummy = requested_server && std::strcmp(requested_server, "Xorg") == 0;
         auto server = find_in_path(dummy ? "Xorg" : nested ? "Xephyr" : "Xvfb");
-        // Debian's console-only wrapper is unnecessary for a rootless dummy server.
-        if (dummy && access("/usr/lib/xorg/Xorg", X_OK) == 0)
-            server = "/usr/lib/xorg/Xorg";
+        // The console-only wrapper Debian and Arch install is unnecessary for, and on
+        // Arch refuses, a rootless dummy server.
+        for (char const* unwrapped : { "/usr/lib/xorg/Xorg", "/usr/lib/Xorg" })
+            if (dummy && access(unwrapped, X_OK) == 0)
+                server = unwrapped;
         if (!server)
             return false;
 

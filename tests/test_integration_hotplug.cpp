@@ -31,6 +31,48 @@ struct RestoreOutputs
     }
 };
 }
+// Runs on any server: a monitor is whatever RandR reports, not an output.
+TEST_CASE("Integration: monitors defined with xrandr --setmonitor split one output", "[integration][hotplug]")
+{
+    if (access("/usr/bin/xrandr", X_OK) != 0)
+        SKIP("xrandr is not installed");
+    auto env = TestEnvironment::create();
+    if (!env)
+        SKIP("X11 unavailable");
+    auto& conn = env->conn;
+    auto names = [] {
+        std::vector<std::string> names;
+        for (auto const& monitor : ipc_json("workspace list")["monitors"]) names.push_back(monitor["name"]);
+        return names;
+    };
+    auto initial = names();
+    REQUIRE(initial.size() == 1);
+    auto window = create_window(conn, 20, 20, 200, 150);
+    map_window(conn, window);
+    REQUIRE(wait_for_active_window(conn, window, timeout));
+    auto root = require_window_geometry(conn, conn.root());
+    auto half = std::to_string(root.width / 2) + "/100x" + std::to_string(root.height) + "/100+";
+    struct DeleteMonitors
+    {
+        ~DeleteMonitors()
+        {
+            for (auto name : { "left", "right" }) run_command("/usr/bin/xrandr", { "--delmonitor", name });
+        }
+    } cleanup;
+    // The left half takes over the output; the right half names none.
+    randr({ "--setmonitor", "left", half + "0+0", initial.front() });
+    randr({ "--setmonitor", "right", half + std::to_string(root.width / 2) + "+0", "none" });
+    REQUIRE(wait_for_condition([&] { return names() == std::vector<std::string>{ "left", "right" }; }, timeout));
+    REQUIRE(wait_for_condition(
+        [&] { return require_window_geometry(conn, window).width <= root.width / 2; }, timeout
+    ));
+    randr({ "--delmonitor", "left" });
+    randr({ "--delmonitor", "right" });
+    REQUIRE(wait_for_condition([&] { return names() == initial; }, timeout));
+    CHECK(require_window_geometry(conn, window).width > root.width / 2);
+    destroy_window(conn, window);
+}
+
 TEST_CASE(
     "Integration: output add reorder removal and return preserve surviving workspaces",
     "[integration][multioutput][.multioutput]"

@@ -54,7 +54,9 @@ everything the model needs:
   `_NET_WM_USER_TIME`, which `State` uses only when an application request competes.
 - Property changes arrive as new values (`title`, `window_class`, `window_type`,
   `transient`, `size_hints`, `focus_hints`, `hint_urgency`, `reserve`).
-- Topology arrives as a `Topology`: output names, rectangles and the screen extent.
+- Topology arrives as a `Topology`: RandR monitor names and rectangles in server
+  order, and the screen extent. `State` numbers monitors left to right and keeps the
+  server order as the head indices of `_NET_WM_FULLSCREEN_MONITORS`.
 - Button presses arrive as the window, position, button, modifiers and time; releases
   as position and button, and `State` decides which release ends a drag.
 - Bindings and IPC commands share one `Action` type. `execute()` maps each action to
@@ -116,12 +118,10 @@ User-time bookkeeping is not published and does not advance it.
 
 Visibility, fullscreen ownership, effective layer/skip values, published
 `_NET_WM_STATE` values and tiled rectangles are derived. Completion owns one property
-cache: submitted bytes for plain properties, and successfully merged owned values
-for `_NET_WM_STATE`. Refused writes never advance it. Shared-state reads are batched;
-EWMH only converts atoms, and one size-checked writer submits every published property.
-A later external change retries a refused shared-state write; successful writes'
-notifications require no read. Registration order across clients and fixtures is a
-single `State` derivation. Per-window `Output` records cover geometry and mapping,
+cache of submitted bytes, which refused writes never advance; EWMH only converts
+atoms, and one size-checked writer submits every published property. LWM owns
+`_NET_WM_STATE` like any other property it publishes, so publication never reads.
+Registration order across clients and fixtures is a single `State` derivation. Per-window `Output` records cover geometry and mapping,
 border, and urgency mirrored into the application's `WM_HINTS`. Caches never drive
 domain decisions.
 
@@ -143,8 +143,8 @@ write.
    including a tiled drag preview.
 4. Hide, configure and map clients; acknowledge ConfigureRequests; commit explicit
    focus; publish client and fixture properties, root properties when the revision
-   changed, and stacking, with the stacking tree query sharing the `_NET_WM_STATE`
-   read round trip; withdraw removed windows, releasing LWM's grab and event selection.
+   changed, and stacking; withdraw removed windows, releasing LWM's grab and event
+   selection.
 5. One round trip, when either needs it, serves withdrawal and crossings: LWM keeps a
    withdrawn window's EWMH state or desktop if a notification shows the client
    rewrote it, and otherwise deletes them. Outside drags, it drains stale crossing
@@ -209,7 +209,9 @@ actions and pending scratchpad claims. Each client retains its matched actions f
 comparison with the new match; pending claims take precedence. Reload reapplies
 matching actions without claiming pending launches.
 
-Topology notifications are coalesced. `replace_topology()` rebinds workspace graphs by
+Topology is the server's RandR monitor list, read again after any RandR event or
+reconfiguration of the root; notifications are coalesced. `replace_topology()` rebinds
+workspace graphs by
 output name: survivors keep complete graphs, removed outputs' clients move to output 0
 after surviving tiles, and returning outputs start fresh. A changed topology fits
 floating rectangles (clamping survivors, centering displaced clients) and clears
@@ -277,7 +279,8 @@ owners and exemptions once per pass, bounding cyclic parent hints.
 visibility is derived. Completion keeps every client mapped and moves a hidden one's
 last submitted rectangle to x 32767, right of the root, without resizing it.
 The output cache records submitted mapping and geometry; State owns visibility and
-normal geometry. Any UnmapNotify releases ownership. A synthetic withdrawal can
+normal geometry. Fixtures and popups keep their own geometry and map as soon as they
+are observed. Any UnmapNotify releases ownership. A synthetic withdrawal can
 follow LWM mapping a client or popup that already unmapped itself, so the shell
 unmaps it again and consumes that acknowledgement at once. Withdrawal writes the model
 rectangle back only while the window is still a child of the root: a client
@@ -412,7 +415,7 @@ flush from an earlier failed exec. Shutdown joins that flush before stopping Qui
 Invariant failures abort without draining.
 INFO reports lifecycle, configuration and topology outcomes; DEBUG explains domain
 decisions; TRACE records bindings and submitted geometry. Launch failures name the
-executable and failing stage, never arguments. Asynchronous X errors are rate limited;
+executable and error, never arguments. Asynchronous X errors are rate limited;
 teardown-related BadWindow/BadDrawable errors are DEBUG.
 
 ## Invariants

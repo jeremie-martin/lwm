@@ -803,13 +803,16 @@ void State::replace_topology(Topology topology)
         mutated();
     screen_ = topology.screen;
     // Renumbered heads change what index-based monitor hints name.
-    if (heads_ != topology.heads)
+    auto heads = std::ranges::to<std::vector>(topology.outputs | std::views::transform(&Topology::Output::geometry));
+    if (heads_ != heads)
     {
         mutated();
         if (!heads_.empty())
             for (auto& [id, c] : clients_) c.fullscreen_monitors.reset();
-        heads_ = std::move(topology.heads);
+        heads_ = std::move(heads);
     }
+    // Monitors are numbered left to right.
+    std::ranges::stable_sort(topology.outputs, { }, [](auto const& output) { return output.geometry.x; });
     rebind(std::move(topology.outputs));
 }
 

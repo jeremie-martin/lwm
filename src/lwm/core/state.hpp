@@ -335,7 +335,7 @@ private:
 
     Config config_;
     Geometry screen_;
-    std::vector<Geometry> heads_;
+    std::vector<Geometry> heads_; ///< Outputs in server order: Xinerama heads
     Clients clients_;
     Fixtures fixtures_;
     std::vector<Monitor> monitors_;
