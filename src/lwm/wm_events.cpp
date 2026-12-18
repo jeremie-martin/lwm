@@ -63,7 +63,7 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
             last_input_time_ = time;
     }
     // Only screen, CRTC and output changes are selected.
-    auto randr = xcb_get_extension_data(conn_.get(), &xcb_randr_id)->first_event;
+    auto randr = conn_.randr_event_base();
     if (type == randr + XCB_RANDR_SCREEN_CHANGE_NOTIFY || type == randr + XCB_RANDR_NOTIFY)
     {
         monitors_dirty_ = true;
