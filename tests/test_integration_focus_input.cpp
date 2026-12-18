@@ -18,47 +18,22 @@ using namespace lwm::test;
 
 namespace {
 
-
-/// Set WM_PROTOCOLS on a window (e.g., WM_TAKE_FOCUS, WM_DELETE_WINDOW).
-void set_wm_protocols(X11Connection& conn, xcb_window_t window, std::initializer_list<xcb_atom_t> protocols)
-{
-    xcb_atom_t wm_protocols = intern_atom(conn.get(), "WM_PROTOCOLS");
-    std::vector<xcb_atom_t> atoms(protocols);
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        window,
-        wm_protocols,
-        XCB_ATOM_ATOM,
-        32,
-        static_cast<uint32_t>(atoms.size()),
-        atoms.data()
-    );
-    xcb_flush(conn.get());
-}
-
 uint32_t observe_server_time(X11Connection& conn)
 {
     auto clock_window = create_window(conn, 0, 0, 1, 1);
     auto marker = intern_atom(conn.get(), "_LWM_TEST_FOCUS_TIME");
     uint32_t value = 1;
-    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, clock_window, marker, XCB_ATOM_CARDINAL, 32, 1, &value);
-    xcb_flush(conn.get());
+    set_property(conn, clock_window, "_LWM_TEST_FOCUS_TIME", XCB_ATOM_CARDINAL, { &value, 1 });
     std::optional<uint32_t> timestamp;
-    REQUIRE(wait_for_condition([&]
-    {
-        while (auto* event = xcb_poll_for_event(conn.get()))
+    REQUIRE(wait_for_condition(
+        [&]
         {
-            if ((event->response_type & ~0x80) == XCB_PROPERTY_NOTIFY)
-            {
-                auto const& property = *reinterpret_cast<xcb_property_notify_event_t*>(event);
+            for (auto const& property : drain_events<xcb_property_notify_event_t>(conn, XCB_PROPERTY_NOTIFY))
                 if (property.window == clock_window && property.atom == marker)
                     timestamp = property.time;
-            }
-            free(event);
+            return timestamp.has_value();
         }
-        return timestamp.has_value();
-    }, kTimeout));
+    ));
     REQUIRE(*timestamp != XCB_CURRENT_TIME);
     destroy_window(conn, clock_window);
     return *timestamp;
@@ -66,24 +41,28 @@ uint32_t observe_server_time(X11Connection& conn)
 
 } // namespace
 
-// =============================================================================
-// Sanity: for standard (Passive) windows, X input focus matches _NET_ACTIVE_WINDOW
-// =============================================================================
-TEST_CASE("Integration: X input focus matches _NET_ACTIVE_WINDOW for passive windows", "[integration][focus][input]")
+// For standard (Passive) windows, X input focus matches _NET_ACTIVE_WINDOW after
+// mapping and after _NET_ACTIVE_WINDOW requests.
+TEST_CASE(
+    "Integration: X input focus matches _NET_ACTIVE_WINDOW for passive windows and activation requests",
+    "[integration][focus][input]"
+)
 {
     auto test_env = TestEnvironment::create();
     auto& conn = test_env.conn;
-
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
-    CHECK(wait_for_x_input_focus(conn, w1, kTimeout));
-
+    REQUIRE(map_until_active(conn, w1));
+    CHECK(wait_for_x_input_focus(conn, w1));
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    REQUIRE(map_until_active(conn, w2, kTimeout));
-    CHECK(wait_for_x_input_focus(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2));
+    CHECK(wait_for_x_input_focus(conn, w2));
 
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
+    for (auto window : { w1, w2 })
+    {
+        send_client_message(conn, window, intern_atom(conn.get(), "_NET_ACTIVE_WINDOW"), 2, XCB_CURRENT_TIME);
+        REQUIRE(wait_for_active_window(conn, window));
+        CHECK(wait_for_x_input_focus(conn, window));
+    }
 }
 
 TEST_CASE("Integration: focus delivers WM_TAKE_FOCUS and reasserts keyboard focus", "[integration][focus][input]")
@@ -97,29 +76,18 @@ TEST_CASE("Integration: focus delivers WM_TAKE_FOCUS and reasserts keyboard focu
     auto active = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
     auto window = create_window(conn, 10, 10, 200, 150);
     set_wm_hints(conn, window, accepts_input);
-    set_wm_protocols(conn, window, { take_focus });
-    auto messages = [&]
-    {
-        std::vector<xcb_client_message_event_t> result;
-        while (auto* event = xcb_poll_for_event(conn.get()))
-        {
-            if ((event->response_type & ~0x80) == XCB_CLIENT_MESSAGE)
-                result.push_back(*reinterpret_cast<xcb_client_message_event_t*>(event));
-            free(event);
-        }
-        return result;
-    };
+    set_atoms(conn, window, "WM_PROTOCOLS", { take_focus });
+    auto messages = [&] { return drain_events<xcb_client_message_event_t>(conn, XCB_CLIENT_MESSAGE); };
     auto require_delivery = [&](std::optional<uint32_t> timestamp = std::nullopt)
     {
-        REQUIRE(wait_for_x_input_focus(conn, window, kTimeout));
+        REQUIRE(wait_for_x_input_focus(conn, window));
         std::vector<xcb_client_message_event_t> received;
         REQUIRE(wait_for_condition(
             [&]
             {
                 received = messages();
                 return !received.empty();
-            },
-            kTimeout
+            }
         ));
         REQUIRE(received.size() == 1);
         CHECK(received[0].response_type == (XCB_CLIENT_MESSAGE | 0x80));
@@ -131,7 +99,7 @@ TEST_CASE("Integration: focus delivers WM_TAKE_FOCUS and reasserts keyboard focu
         if (timestamp)
             CHECK(static_cast<int32_t>(received[0].data.data32[1] - *timestamp) >= 0);
     };
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     require_delivery();
 
     // Use real server timestamps from an unmapped client-owned window. Invented
@@ -139,42 +107,33 @@ TEST_CASE("Integration: focus delivers WM_TAKE_FOCUS and reasserts keyboard focu
     for (int iteration = 0; iteration < 2; ++iteration)
     {
         xcb_set_input_focus(conn.get(), XCB_INPUT_FOCUS_POINTER_ROOT, conn.root(), XCB_CURRENT_TIME);
-        REQUIRE(wait_for_x_input_focus(conn, conn.root(), kTimeout));
+        REQUIRE(wait_for_x_input_focus(conn, conn.root()));
         auto timestamp = observe_server_time(conn);
         send_client_message(conn, window, active, 1, timestamp);
         require_delivery(timestamp);
-        CHECK(wait_for_active_window(conn, window, kTimeout));
+        CHECK(wait_for_active_window(conn, window));
     }
 
     // Withdrawing the protocol must stop delivery. Only clients accepting direct
     // input remain eligible; otherwise completion repairs focus to the root.
-    set_wm_protocols(conn, window, { });
+    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, window, protocols, XCB_ATOM_ATOM, 32, 0, nullptr);
     observe_title_after_events(conn, window);
-    REQUIRE(wait_for_x_input_focus(conn, accepts_input ? window : conn.root(), kTimeout));
+    REQUIRE(wait_for_x_input_focus(conn, accepts_input ? window : conn.root()));
     if (accepts_input)
     {
         xcb_set_input_focus(conn.get(), XCB_INPUT_FOCUS_POINTER_ROOT, conn.root(), XCB_CURRENT_TIME);
-        REQUIRE(wait_for_x_input_focus(conn, conn.root(), kTimeout));
+        REQUIRE(wait_for_x_input_focus(conn, conn.root()));
         send_client_message(conn, window, active, 2);
-        REQUIRE(wait_for_x_input_focus(conn, window, kTimeout));
+        REQUIRE(wait_for_x_input_focus(conn, window));
     }
     CHECK(messages().empty());
-    destroy_window(conn, window);
 }
 
-// =============================================================================
-// Verify that _NET_ACTIVE_WINDOW and X focus agree after request-based focus
-// changes (sanity check that our basic focus path is sound).
-// =============================================================================
 TEST_CASE("Integration: startup and restart give a child-focusing client a valid timestamp", "[integration][focus][input][restart]")
 {
     bool restart = GENERATE(false, true);
     CAPTURE(restart);
-    auto& server = X11TestEnvironment::instance();
-    if (!server.available())
-        SKIP("X11 unavailable");
-    X11Connection conn;
-    REQUIRE(conn.ok());
+    auto conn = connect_display();
     auto window = create_window(conn, 10, 10, 200, 150);
     auto child = xcb_generate_id(conn.get());
     xcb_create_window(conn.get(), XCB_COPY_FROM_PARENT, child, window, 0, 0, 100, 80, 0,
@@ -182,42 +141,31 @@ TEST_CASE("Integration: startup and restart give a child-focusing client a valid
     auto protocols = intern_atom(conn.get(), "WM_PROTOCOLS");
     auto take_focus = intern_atom(conn.get(), "WM_TAKE_FOCUS");
     set_wm_hints(conn, window, false);
-    set_wm_protocols(conn, window, { take_focus });
+    set_atoms(conn, window, "WM_PROTOCOLS", { take_focus });
     xcb_map_window(conn.get(), child);
     map_window(conn, window);
 
     auto receive_focus = [&]
     {
         std::optional<uint32_t> timestamp;
-        REQUIRE(wait_for_condition([&]
-        {
-            while (auto* event = xcb_poll_for_event(conn.get()))
+        REQUIRE(wait_for_condition(
+            [&]
             {
-                if ((event->response_type & ~0x80) == XCB_CLIENT_MESSAGE)
-                {
-                    auto const& message = *reinterpret_cast<xcb_client_message_event_t*>(event);
-                    if (message.window == window && message.type == protocols
-                        && message.data.data32[0] == take_focus)
+                for (auto const& message : drain_events<xcb_client_message_event_t>(conn, XCB_CLIENT_MESSAGE))
+                    if (message.window == window && message.type == protocols && message.data.data32[0] == take_focus)
                         timestamp = message.data.data32[1];
-                }
-                free(event);
+                return timestamp.has_value();
             }
-            return timestamp.has_value();
-        }, kTimeout));
+        ));
         return *timestamp;
     };
 
-    LwmProcess wm(server.display());
-    REQUIRE(wm.running());
-    REQUIRE(wait_for_wm_ready(conn, kTimeout));
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    auto wm = start_wm(conn);
+    REQUIRE(wait_for_active_window(conn, window));
     auto timestamp = receive_focus();
     if (restart)
     {
-        auto previous = wm_instance(conn);
-        REQUIRE(previous);
-        ipc_ok("restart");
-        REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
+        restart_wm(conn);
         timestamp = receive_focus();
     }
 
@@ -231,21 +179,20 @@ TEST_CASE("Integration: startup and restart give a child-focusing client a valid
             xcb_set_input_focus(conn.get(), XCB_INPUT_FOCUS_POINTER_ROOT, child, supplied_time);
             xcb_flush(conn.get());
         }
-        CHECK(wait_for_x_input_focus(conn, child, kTimeout));
-        CHECK(wait_for_active_window(conn, window, kTimeout));
+        CHECK(wait_for_x_input_focus(conn, child));
+        CHECK(wait_for_active_window(conn, window));
     };
     focus_child(timestamp);
 
     // A later external focus change makes a cached protocol timestamp stale.
     // The unmanaged clock window observes server time without notifying LWM.
     xcb_set_input_focus(conn.get(), XCB_INPUT_FOCUS_POINTER_ROOT, conn.root(), XCB_CURRENT_TIME);
-    REQUIRE(wait_for_x_input_focus(conn, conn.root(), kTimeout));
+    REQUIRE(wait_for_x_input_focus(conn, conn.root()));
     auto server_time = observe_server_time(conn);
     ipc_ok("window focus " + std::to_string(window));
     timestamp = receive_focus();
     CHECK(static_cast<int32_t>(timestamp - server_time) >= 0);
     focus_child(timestamp);
-    destroy_window(conn, window);
 }
 
 TEST_CASE("Integration: revealing a workspace preserves explicit focus under a stationary pointer", "[integration][focus][input][workspace]")
@@ -258,9 +205,9 @@ TEST_CASE("Integration: revealing a workspace preserves explicit focus under a s
     auto first = create_window(conn, 10, 10, 200, 150);
     auto target = create_window(conn, 40, 40, 200, 150);
     if (take_focus)
-        set_wm_protocols(conn, target, { intern_atom(conn.get(), "WM_TAKE_FOCUS") });
-    REQUIRE(map_until_active(conn, first, kTimeout));
-    REQUIRE(map_until_active(conn, target, kTimeout));
+        set_atoms(conn, target, "WM_PROTOCOLS", { intern_atom(conn.get(), "WM_TAKE_FOCUS") });
+    REQUIRE(map_until_active(conn, first));
+    REQUIRE(map_until_active(conn, target));
     auto tile = require_window_geometry(conn, first);
 
     ipc_ok("workspace switch 1");
@@ -277,35 +224,5 @@ TEST_CASE("Integration: revealing a workspace preserves explicit focus under a s
     CHECK_FALSE(is_hidden(conn, first));
     CHECK_FALSE(is_hidden(conn, target));
     CHECK(ipc_json("window list").at("focused") == target);
-    CHECK(wait_for_x_input_focus(conn, target, kTimeout));
-    destroy_window(conn, target);
-    destroy_window(conn, first);
-}
-
-TEST_CASE("Integration: _NET_ACTIVE_WINDOW request produces matching X input focus", "[integration][focus][input]")
-{
-    auto test_env = TestEnvironment::create();
-    auto& conn = test_env.conn;
-
-    xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    REQUIRE(net_active_window != XCB_NONE);
-
-    xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, w1, kTimeout));
-
-    xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    REQUIRE(map_until_active(conn, w2, kTimeout));
-
-    // Request focus via _NET_ACTIVE_WINDOW
-    send_client_message(conn, w1, net_active_window, 2, XCB_CURRENT_TIME, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
-    CHECK(wait_for_x_input_focus(conn, w1, kTimeout));
-
-    // Back to w2
-    send_client_message(conn, w2, net_active_window, 2, XCB_CURRENT_TIME, 0, 0, 0);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
-    CHECK(wait_for_x_input_focus(conn, w2, kTimeout));
-
-    destroy_window(conn, w2);
-    destroy_window(conn, w1);
+    CHECK(wait_for_x_input_focus(conn, target));
 }

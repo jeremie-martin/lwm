@@ -1,11 +1,9 @@
 #include "wm_observations.hpp"
-#include "lwm/core/xproperty.hpp"
 #include <catch2/generators/catch_generators.hpp>
 
 using namespace lwm::test;
 
 namespace {
-constexpr auto timeout = std::chrono::seconds(2);
 
 // A small toolkit stand-in: it observes configurations and answers an allocation
 // below its content minimum with a resize and updated normal-size hints. Keeping
@@ -32,14 +30,9 @@ public:
     {
         // Commands have already completed their effects. This round trip brings
         // their notifications onto this application's connection before draining.
-        auto sync = lwm::reply(xcb_get_input_focus_reply(
-            connection_.get(), xcb_get_input_focus(connection_.get()), nullptr));
-        REQUIRE(sync);
-        while (auto event = lwm::reply(xcb_poll_for_event(connection_.get())))
+        REQUIRE(get_input_focus(connection_));
+        for (auto const& configuration : drain_events<xcb_configure_notify_event_t>(connection_, XCB_CONFIGURE_NOTIFY))
         {
-            if ((event->response_type & ~0x80) != XCB_CONFIGURE_NOTIFY)
-                continue;
-            auto const& configuration = reinterpret_cast<xcb_configure_notify_event_t const&>(*event);
             if (configuration.window == window_
                 && (configuration.width < minimum_width || configuration.height < minimum_height))
             {
@@ -76,13 +69,12 @@ TEST_CASE("Integration: hiding does not provoke delayed application resize feedb
     auto env = TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n");
     auto& connection = env.conn;
     auto peer = create_window(connection, 20, 30, 400, 300);
-    REQUIRE(map_until_active(connection, peer, timeout));
+    REQUIRE(map_until_active(connection, peer));
     auto window = create_window(connection, 60, 70, 800, 600);
     set_window_type(connection, window, intern_atom(connection.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     ResponsiveClient application(connection, window);
-    REQUIRE(map_until_active(connection, window, timeout));
-    auto original = get_window_geometry(connection, window);
-    REQUIRE(original);
+    REQUIRE(map_until_active(connection, window));
+    auto original = require_window_geometry(connection, window);
     application.collect();
     REQUIRE(application.undersized_configurations == 0);
 
@@ -106,16 +98,13 @@ TEST_CASE("Integration: hiding does not provoke delayed application resize feedb
     application.collect();
     application.dispatch_delayed_feedback();
 
-    auto restored = get_window_geometry(connection, window);
-    REQUIRE(restored);
-    CAPTURE(original->x, original->y, original->width, original->height,
-            restored->x, restored->y, restored->width, restored->height,
+    auto restored = require_window_geometry(connection, window);
+    CAPTURE(original.x, original.y, original.width, original.height,
+            restored.x, restored.y, restored.width, restored.height,
             application.undersized_configurations);
     CHECK_FALSE(is_hidden(connection, window));
     CHECK(restored == original);
     CHECK(application.undersized_configurations == 0);
-    destroy_window(connection, window);
-    destroy_window(connection, peer);
 }
 
 TEST_CASE("Integration: legitimate application size feedback while hidden survives revealing",
@@ -126,20 +115,17 @@ TEST_CASE("Integration: legitimate application size feedback while hidden surviv
     auto window = create_window(connection, 60, 70, 800, 600);
     set_window_type(connection, window, intern_atom(connection.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     ResponsiveClient application(connection, window);
-    REQUIRE(map_until_active(connection, window, timeout));
-    auto original = get_window_geometry(connection, window);
-    REQUIRE(original);
+    REQUIRE(map_until_active(connection, window));
+    auto original = require_window_geometry(connection, window);
     ipc_ok("workspace switch 1");
 
     application.resize_to_minimum();
     observe_title_after_events(connection, window);
     ipc_ok("workspace switch 0");
-    auto resized = get_window_geometry(connection, window);
-    REQUIRE(resized);
+    auto resized = require_window_geometry(connection, window);
     CHECK_FALSE(is_hidden(connection, window));
-    CHECK(resized->x == original->x);
-    CHECK(resized->y == original->y);
-    CHECK(resized->width == ResponsiveClient::minimum_width);
-    CHECK(resized->height == ResponsiveClient::minimum_height);
-    destroy_window(connection, window);
+    CHECK(resized.x == original.x);
+    CHECK(resized.y == original.y);
+    CHECK(resized.width == ResponsiveClient::minimum_width);
+    CHECK(resized.height == ResponsiveClient::minimum_height);
 }
