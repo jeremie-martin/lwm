@@ -63,7 +63,8 @@ void WindowManager::prepare_restart()
     // selection, SubstructureRedirect included.
     xcb_ungrab_key(c, XCB_GRAB_ANY, root, XCB_MOD_MASK_ANY);
     for (auto window : outputs_ | std::views::keys)
-        release_window(window);
+        if (window != root && window != wm_window_)
+            release_window(window);
     xcb_randr_select_input(c, root, 0);
     xcb_set_selection_owner(c, XCB_NONE, atoms_.wm_s0, XCB_CURRENT_TIME);
 

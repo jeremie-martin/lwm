@@ -23,6 +23,7 @@ struct WindowMatcher
     std::optional<std::regex> title_regex;
 
     bool empty() const { return !class_regex && !instance_regex && !title_regex; }
+    bool matches(Client const& client) const { return matches(client.wm_class, client.wm_class_name, client.name); }
     bool matches(std::string const& wm_class, std::string const& instance, std::string const& title) const
     {
         return (!class_regex || std::regex_match(wm_class, *class_regex))

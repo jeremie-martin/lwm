@@ -15,6 +15,16 @@ namespace lwm {
 template <typename T> using Reply = std::unique_ptr<T, decltype(&std::free)>;
 template <typename T> Reply<T> reply(T* value) { return { value, &std::free }; }
 
+// XCB returns a generic event. Copy the typed wire prefix, including for
+// deferred events whose storage is an actual xcb_generic_event_t.
+template <typename Event> Event event_as(xcb_generic_event_t const& wire)
+{
+    static_assert(sizeof(Event) <= sizeof(wire));
+    Event event;
+    std::memcpy(&event, &wire, sizeof event);
+    return event;
+}
+
 // Interns every name in one round trip. Returns false if any lookup failed.
 inline bool intern_atoms(xcb_connection_t* connection, std::span<std::pair<char const*, xcb_atom_t*> const> names)
 {

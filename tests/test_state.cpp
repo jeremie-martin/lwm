@@ -1146,3 +1146,27 @@ TEST_CASE("A window mapped sticky ignores its desktop index", "[state][admission
     CHECK_FALSE(client.desktop_pinned);
     CHECK(client.workspace == 0);
 }
+
+TEST_CASE("New clients share state request precedence on live and startup admission", "[state][admission][requests]")
+{
+    WindowObservation window{ .id = 1 };
+    for (auto flag : { WindowState::Above,
+                       WindowState::Below,
+                       WindowState::Hidden,
+                       WindowState::Fullscreen,
+                       WindowState::MaximizedHorz,
+                       WindowState::MaximizedVert,
+                       WindowState::SkipPager })
+        window.states.set(flag);
+    auto state = test::state();
+    SECTION("Live") { state.admit(window); }
+    SECTION("Startup") { state.adopt({ window }, nullptr); }
+    auto const& client = state.require(1);
+    CHECK(client.preferences.layer == LayerHint::Above);
+    CHECK(client.preferences.skip_pager == true);
+    CHECK_FALSE(client.preferences.skip_taskbar.has_value());
+    CHECK_FALSE(client.iconic);
+    CHECK(client.fullscreen());
+    CHECK_FALSE(client.maximized_horz);
+    CHECK_FALSE(client.maximized_vert);
+}

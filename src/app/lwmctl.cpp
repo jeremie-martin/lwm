@@ -12,6 +12,7 @@
 #include <string>
 
 namespace {
+using lwm::event_as;
 bool print_usage(std::ostream& out, std::string_view group = {})
 {
     out << "usage: lwmctl [--timeout MS] [--] <command>\n\n";
@@ -103,8 +104,8 @@ int run(std::string const& request, std::chrono::milliseconds timeout)
             continue;
         }
         uint8_t type = event->response_type & ~0x80;
-        auto const& property = reinterpret_cast<xcb_property_notify_event_t const&>(*event);
-        if (type == XCB_DESTROY_NOTIFY && reinterpret_cast<xcb_destroy_notify_event_t const&>(*event).window == wm)
+        auto const& property = event_as<xcb_property_notify_event_t>(*event);
+        if (type == XCB_DESTROY_NOTIFY && event_as<xcb_destroy_notify_event_t>(*event).window == wm)
             throw std::runtime_error("lwm exited before replying");
         if (type != XCB_PROPERTY_NOTIFY || property.window != requester || property.atom != x.response
             || property.state != XCB_PROPERTY_NEW_VALUE)
@@ -149,9 +150,9 @@ int watch()
         for (auto event = lwm::reply(xcb_wait_for_event(x.conn())); event; event = lwm::reply(xcb_poll_for_queued_event(x.conn())))
         {
             uint8_t type = event->response_type & ~0x80;
-            auto const& destroyed = reinterpret_cast<xcb_destroy_notify_event_t const&>(*event);
-            auto const& message = reinterpret_cast<xcb_client_message_event_t const&>(*event);
-            auto const& property = reinterpret_cast<xcb_property_notify_event_t const&>(*event);
+            auto const& destroyed = event_as<xcb_destroy_notify_event_t>(*event);
+            auto const& message = event_as<xcb_client_message_event_t>(*event);
+            auto const& property = event_as<xcb_property_notify_event_t>(*event);
             changed |= type == XCB_PROPERTY_NOTIFY && property.atom == x.state;
             attach |= (type == XCB_DESTROY_NOTIFY && destroyed.window == wm)
                 || (type == XCB_CLIENT_MESSAGE && message.type == x.manager && message.data.data32[1] == x.selection);

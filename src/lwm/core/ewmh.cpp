@@ -1,34 +1,8 @@
-#include "xproperty.hpp"
 #include "ewmh.hpp"
+#include "xconnection.hpp"
 #include <algorithm>
-#include <cstring>
 
 namespace lwm {
-namespace {
-struct WindowTypeEntry
-{
-    xcb_atom_t xcb_ewmh_connection_t::*atom;
-    WindowType type;
-};
-constexpr WindowTypeEntry window_types[] = {
-    {       &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_DESKTOP,      WindowType::Desktop },
-    {          &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_DOCK,         WindowType::Dock },
-    {       &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_TOOLBAR,      WindowType::Toolbar },
-    {          &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_MENU,         WindowType::Menu },
-    {       &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_UTILITY,      WindowType::Utility },
-    {        &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_SPLASH,       WindowType::Splash },
-    {        &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_DIALOG,       WindowType::Dialog },
-    { &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_DROPDOWN_MENU, WindowType::DropdownMenu },
-    {    &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_POPUP_MENU,    WindowType::PopupMenu },
-    {       &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_TOOLTIP,      WindowType::Tooltip },
-    {  &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_NOTIFICATION, WindowType::Notification },
-    {         &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_COMBO,        WindowType::Combo },
-    {           &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_DND,          WindowType::Dnd },
-    {        &xcb_ewmh_connection_t::_NET_WM_WINDOW_TYPE_NORMAL,       WindowType::Normal },
-};
-
-} // namespace
-
 Ewmh::Ewmh(Connection& conn)
     : conn_(conn)
 {
@@ -44,6 +18,14 @@ Ewmh::Ewmh(Connection& conn)
                  e._NET_WM_ACTION_ABOVE,         e._NET_WM_ACTION_BELOW,
                  e._NET_WM_ACTION_MAXIMIZE_VERT, e._NET_WM_ACTION_MAXIMIZE_HORZ,
                  e._NET_WM_ACTION_MOVE,          e._NET_WM_ACTION_RESIZE };
+    // Indexed by WindowType, just as state_atoms_ is indexed by WindowState.
+    type_atoms_ = { e._NET_WM_WINDOW_TYPE_DESKTOP,      e._NET_WM_WINDOW_TYPE_DOCK,
+                    e._NET_WM_WINDOW_TYPE_TOOLBAR,      e._NET_WM_WINDOW_TYPE_MENU,
+                    e._NET_WM_WINDOW_TYPE_UTILITY,      e._NET_WM_WINDOW_TYPE_SPLASH,
+                    e._NET_WM_WINDOW_TYPE_DIALOG,       e._NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+                    e._NET_WM_WINDOW_TYPE_POPUP_MENU,   e._NET_WM_WINDOW_TYPE_TOOLTIP,
+                    e._NET_WM_WINDOW_TYPE_NOTIFICATION, e._NET_WM_WINDOW_TYPE_COMBO,
+                    e._NET_WM_WINDOW_TYPE_DND,          e._NET_WM_WINDOW_TYPE_NORMAL };
     state_atoms_ = { e._NET_WM_STATE_FULLSCREEN,     e._NET_WM_STATE_ABOVE,          e._NET_WM_STATE_BELOW,
                      e._NET_WM_STATE_STICKY,         e._NET_WM_STATE_MODAL,          e._NET_WM_STATE_SKIP_TASKBAR,
                      e._NET_WM_STATE_SKIP_PAGER,     e._NET_WM_STATE_MAXIMIZED_HORZ, e._NET_WM_STATE_MAXIMIZED_VERT,
@@ -87,7 +69,7 @@ void Ewmh::advertise(xcb_window_t check, xcb_atom_t window_class)
         ewmh_._NET_WM_USER_TIME_WINDOW,
     };
 
-    for (auto const& type : window_types) supported.push_back(ewmh_.*type.atom);
+    supported.append_range(type_atoms_);
     supported.append_range(actions_);
     supported.append_range(state_atoms_);
     supported.push_back(window_class);
@@ -114,9 +96,8 @@ Ewmh::StateAtoms Ewmh::atoms(WindowStates enabled) const
 WindowType Ewmh::window_type(std::span<xcb_atom_t const> atoms) const
 {
     for (auto atom : atoms)
-        if (auto entry = std::ranges::find(window_types, atom, [&](auto const& entry) { return ewmh_.*entry.atom; });
-            entry != std::end(window_types))
-            return entry->type;
+        if (auto it = std::ranges::find(type_atoms_, atom); it != type_atoms_.end())
+            return static_cast<WindowType>(it - type_atoms_.begin());
     return WindowType::Normal;
 }
 

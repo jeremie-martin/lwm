@@ -203,8 +203,9 @@ public:
     void activate(xcb_window_t id, uint32_t time = 0);
     bool cycle_focus(bool forward);
     void focus_monitor(size_t monitor);
-    // Focus the adjacent monitor's fallback; returns whether the monitor changed.
-    bool focus_adjacent_monitor(int direction);
+    // Focus the adjacent monitor or move a client there. Return the pointer
+    // destination only when navigation calls for a warp.
+    std::optional<std::pair<int32_t, int32_t>> navigate_monitor(int direction, xcb_window_t move = XCB_NONE);
     // Outside drags, focus follows the pointer into visible clients; elsewhere
     // the pointer selects the monitor under it and releases focus there.
     void hover(xcb_window_t window, int16_t x, int16_t y);
@@ -228,8 +229,6 @@ public:
         RelocationGeometry geometry = RelocationGeometry::Preserve,
         std::optional<size_t> tile_index = std::nullopt
     );
-    // Move the active client to the adjacent monitor's current workspace.
-    bool move_to_monitor(int direction);
     void floating(xcb_window_t id, bool enabled);
     // The user's float toggle focuses the client; it leaves fullscreen and iconic
     // clients alone. Leaving floating also leaves maximize.
@@ -309,7 +308,7 @@ public:
     // Returns the configuration whose command the shell should launch, if any.
     std::expected<ScratchpadConfig const*, std::string> toggle_scratchpad(std::string_view name);
     void scratchpad_pending(std::string_view name, bool pending);
-    void pool_scratchpad(xcb_window_t id);
+    bool pool_scratchpad(xcb_window_t id);
     // Hide the client in the pool. Claims, fullscreen, iconic and dragged
     // clients are left alone.
     void stash(xcb_window_t id);
@@ -348,8 +347,7 @@ private:
     };
 
     Config config_;
-    Geometry screen_;
-    std::vector<Geometry> heads_; ///< Outputs in server order: Xinerama heads
+    Topology topology_; ///< Server order supplies Xinerama head indices
     Clients clients_;
     Fixtures fixtures_;
     std::vector<Monitor> monitors_;
@@ -380,12 +378,13 @@ private:
         return true;
     }
     uint64_t register_window(xcb_window_t id);
-    void insert_registered(Client client);
     void attach(Client const& client, std::optional<size_t> index = std::nullopt);
     std::optional<TileSlot> detach(Client const& client);
 
     // Admission, rules and metadata
-    std::optional<Client> classify(WindowObservation const& window, Admission const& admission);
+    std::optional<uint64_t> classify(WindowObservation const& window, Admission const& admission);
+    Client& register_client(WindowObservation const& window, ClientIntent intent);
+    ScratchpadConfig const* install(WindowObservation const& window, uint64_t order, bool live);
     // A positioned frame, or a size to center once its parent has been placed.
     struct PlacementGeometry
     {
@@ -404,7 +403,7 @@ private:
     void reconcile_metadata(xcb_window_t id);
 
     // Configuration and topology
-    void rebind(std::vector<Topology::Output> outputs);
+    void rebind(bool heads_changed = false);
     void forget_missing_tile_slot(Client& client) const;
 
     void erase_ratio(size_t monitor, SplitAddress address);
@@ -413,6 +412,10 @@ private:
     Layout layout() const { return { config_.appearance.padding, config_.layout }; }
     bool shows(size_t monitor, size_t workspace) const;
     // Eligible tiles of the current workspace, then sticky tiles of others.
+    bool participates(Client const& tile, FullscreenVisibility const& fullscreen) const
+    {
+        return !tile.fullscreen() && visible(tile, fullscreen);
+    }
     std::vector<xcb_window_t> tiled_participants(size_t monitor, FullscreenVisibility const& fullscreen) const;
     template <typename Eligible>
     std::vector<xcb_window_t> workspace_tiles(size_t monitor, size_t workspace, Eligible eligible) const;
@@ -430,12 +433,17 @@ private:
     void focus_fallback(size_t monitor, bool record_user_time = true);
 
     // Scratchpads
-    NamedScratchpad* slot(std::string_view name);
-    ScratchpadConfig const* match_scratchpad(Client const& client) const;
-    template <typename Present> bool summon(xcb_window_t window, Present present);
+    auto* slot(this auto& self, std::string_view name)
+    {
+        auto& slots = self.named_scratchpads_;
+        auto it = std::ranges::find(slots, name, &NamedScratchpad::name);
+        return it == slots.end() ? nullptr : &*it;
+    }
+    bool is_scratchpad(xcb_window_t id) const { return scratchpad_claim(id) || pooled(id); }
+    ScratchpadConfig const* match_scratchpad(Client const& client, bool pending_only = false) const;
     bool claim_pending_scratchpad(xcb_window_t id);
-    void show_named_scratchpad(xcb_window_t id, ScratchpadConfig const& config);
-    void show_pooled_scratchpad(xcb_window_t id);
+    bool toggle_claim(xcb_window_t id, ScratchpadConfig const* config = nullptr);
+    void show_scratchpad(xcb_window_t id, ScratchpadConfig const* config = nullptr);
     void release_scratchpad(xcb_window_t id);
     void reconcile_scratchpads();
 

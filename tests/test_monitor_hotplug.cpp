@@ -189,3 +189,39 @@ TEST_CASE("Root extent changes reconcile only the workarea-dependent interaction
     state.settle();
     CHECK(bool(state.drag()) == !split);
 }
+
+TEST_CASE("Monitor commands return a warp only for enabled navigation across outputs", "[hotplug][monitor][focus]")
+{
+    auto state = test::state(2);
+    test::add(state, 1);
+    test::focus(state, 1);
+    CHECK_FALSE(state.navigate_monitor(-1));
+    CHECK(state.focused_monitor() == 1);
+
+    test::configure(state, [](Config& config) { config.focus.warp_cursor_on_monitor_change = true; });
+    CHECK(state.navigate_monitor(1) == std::pair{ 500, 400 });
+    REQUIRE(state.active_window() == 1);
+    CHECK(state.navigate_monitor(-1, 1) == std::pair{ 1500, 400 });
+    CHECK(state.require(1).monitor == 1);
+    CHECK(state.active_window() == 1);
+
+    test::outputs(state, { test::output("M0") });
+    CHECK_FALSE(state.navigate_monitor(1));
+    CHECK_FALSE(state.navigate_monitor(1, 1));
+}
+
+TEST_CASE("Renumbering heads drops hints without disturbing workspace or drag state", "[hotplug][monitor][drag]")
+{
+    auto state = test::state(2);
+    test::add_floating(state, 1);
+    state.fullscreen_monitors(1, FullscreenMonitors{ 0, 0, 0, 0 });
+    state.begin_drag(State::Grip{ 1, floating::ResizeEdge::None }, 20, 20, 1);
+    state.settle();
+    REQUIRE(state.drag());
+    auto graph = state.monitors();
+    test::outputs(state, { test::output("M1", 1000), test::output("M0") });
+    state.settle();
+    CHECK(state.drag());
+    CHECK(state.monitors() == graph);
+    CHECK_FALSE(state.require(1).fullscreen_monitors);
+}

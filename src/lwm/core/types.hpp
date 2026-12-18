@@ -441,6 +441,7 @@ struct Topology
     {
         std::string name;
         Geometry geometry;
+        bool operator==(Output const&) const = default;
     };
     std::vector<Output> outputs; ///< In server order, the index space of EWMH monitor indices
     Geometry screen;

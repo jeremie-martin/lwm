@@ -355,7 +355,7 @@ bool WindowManager::launch_program(std::vector<std::string> const& command, std:
 // its connection. See X11.md for close behavior.
 void WindowManager::close_window(xcb_window_t window)
 {
-    if (state_.close(window, std::ranges::contains(read_protocols(window), atoms_.wm_delete_window)))
+    if (state_.close(window, supports_protocol(window, atoms_.wm_delete_window)))
     {
         LWM_LOG_DEBUG("Close: window={:#x}; killing client connection", window);
         xcb_kill_client(conn_.get(), window);
@@ -381,14 +381,17 @@ uint32_t WindowManager::server_time()
     xcb_change_window_attributes(c, wm_window_, XCB_CW_EVENT_MASK, &unselected);
     sync_events();
     // The notification carries the sequence of the write that caused it.
-    auto notify = std::ranges::find_if(deferred_events_, [&](auto const& event)
-    {
-        return event.response_type == XCB_PROPERTY_NOTIFY && event.full_sequence == marker.sequence
-            && reinterpret_cast<xcb_property_notify_event_t const&>(event).window == wm_window_;
-    });
+    auto notify = std::ranges::find_if(
+        deferred_events_,
+        [&](auto const& event)
+        {
+            return event.response_type == XCB_PROPERTY_NOTIFY && event.full_sequence == marker.sequence
+                && event_as<xcb_property_notify_event_t>(event).window == wm_window_;
+        }
+    );
     if (notify == deferred_events_.end())
         return XCB_CURRENT_TIME;
-    auto time = reinterpret_cast<xcb_property_notify_event_t const&>(*notify).time;
+    auto time = event_as<xcb_property_notify_event_t>(*notify).time;
     deferred_events_.erase(notify);
     return time;
 }

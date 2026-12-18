@@ -1,10 +1,9 @@
 #include "lwm/core/stacking.hpp"
 #include "lwm/core/classification.hpp"
-#include <unordered_map>
 #include <algorithm>
+#include <compare>
 #include <queue>
-#include <functional>
-#include <tuple>
+#include <unordered_map>
 
 namespace lwm::stacking {
 namespace {
@@ -17,110 +16,111 @@ enum class Tier
     Fullscreen
 };
 
-struct Entry
+// Registration ranks are unique across clients and fixtures, so this is a
+// total order. A transient constraint can delay a window but never promote it.
+struct Rank
 {
-    xcb_window_t id;
     bool visible;
     Tier tier;
     bool floating;
+    bool active;
     uint64_t order;
-    xcb_window_t transient_for;
+    xcb_window_t id;
+    xcb_window_t parent = XCB_NONE;
+    auto operator<=>(Rank const&) const = default;
 };
+
+Tier tier(Client const& client)
+{
+    if (client.fullscreen())
+        return Tier::Fullscreen;
+    auto layer = effective_layer(client);
+    return layer == LayerHint::Above ? Tier::Above : layer == LayerHint::Below ? Tier::Below : Tier::Normal;
+}
 }
 
-std::vector<xcb_window_t> compute_order(State const& state, State::FullscreenVisibility const& fullscreen)
+std::vector<xcb_window_t> compute_order(State const& state, std::span<State::Projected const> clients)
 {
-    xcb_window_t active = state.active_window();
-    std::vector<Entry> ranked;
-    ranked.reserve(state.clients().size() + state.fixtures().size());
-    std::vector<xcb_window_t> result;
-    result.reserve(ranked.capacity());
+    std::vector<Rank> ranks;
+    ranks.reserve(clients.size() + state.fixtures().size());
     for (auto const& [id, fixture] : state.fixtures())
-        ranked.push_back({ id,
-                           true,
-                           fixture.role == WindowRole::Desktop ? Tier::Desktop : Tier::Above,
-                           false,
-                           fixture.order,
-                           XCB_NONE });
-    bool has_transients = false;
-    for (auto const& [id, client] : state.clients())
     {
-        bool in_view = state.in_view(client);
-        bool suppressed = in_view && fullscreen.suppressed(client);
-        auto layer = effective_layer(client);
-        Tier tier = suppressed        ? Tier::Below
-            : client.fullscreen()       ? Tier::Fullscreen
-            : layer == LayerHint::Above ? Tier::Above
-            : layer == LayerHint::Below ? Tier::Below
-                                        : Tier::Normal;
-        bool floating = !client.tiled();
-        bool visible = in_view && !suppressed;
-        has_transients |= visible && floating && client.transient_for != XCB_NONE;
-        ranked.push_back({ id, visible, tier, floating, client.order, client.transient_for });
+        auto layer = fixture.role == WindowRole::Desktop ? Tier::Desktop : Tier::Above;
+        ranks.push_back({ true, layer, false, false, fixture.order, id });
     }
-    auto key = [active](Entry const& value)
-    { return std::tuple{ value.visible, value.tier, value.floating, value.id == active, value.order, value.id }; };
-    std::ranges::sort(ranked, {}, key);
-    if (!has_transients)
+    bool constrained = false;
+    for (auto const& [client, presentation] : clients)
     {
-        for (auto const& value : ranked) result.push_back(value.id);
-        return result;
+        bool visible = presentation.has_value();
+        auto layer = !visible && state.in_view(*client) ? Tier::Below : tier(*client);
+        bool floating = !client->tiled();
+        xcb_window_t parent = visible && floating ? client->transient_for : XCB_NONE;
+        constrained |= parent != XCB_NONE;
+        ranks.push_back(
+            { visible, layer, floating, client->id == state.active_window(), client->order, client->id, parent }
+        );
+    }
+    if (!constrained)
+    {
+        std::ranges::sort(ranks);
+        return std::ranges::to<std::vector>(ranks | std::views::transform(&Rank::id));
     }
 
-    // Each client has at most one parent. Indices retain base stacking priority.
-    size_t const none = ranked.size();
-    struct Links
+    // Only visible windows participate in parent constraints. A walk that
+    // encounters its own mark frees the lowest-ranked member of that cycle.
+    struct Node
     {
-        size_t parent, child, sibling, visited;
+        Rank const* rank;
+        Node* parent = nullptr;
+        Node* visited = nullptr;
+        Node* child = nullptr;
+        Node* sibling = nullptr;
     };
-    std::vector<Links> links(ranked.size(), { none, none, none, none });
-    std::unordered_map<xcb_window_t, size_t> positions;
-    positions.reserve(ranked.size());
-    for (size_t i = 0; i < ranked.size(); ++i) positions.emplace(ranked[i].id, i);
-    for (size_t i = 0; i < ranked.size(); ++i)
+    std::vector<Node> nodes;
+    nodes.reserve(ranks.size());
+    std::unordered_map<xcb_window_t, Node*> visible;
+    visible.reserve(ranks.size());
+    for (auto const& rank : ranks)
     {
-        auto const& value = ranked[i];
-        auto parent = positions.find(value.transient_for);
-        if (value.visible && value.floating && parent != positions.end() && ranked[parent->second].visible)
-            links[i].parent = parent->second;
+        auto& node = nodes.emplace_back(&rank);
+        if (rank.visible)
+            visible.emplace(rank.id, &node);
     }
-    // Functional graph: each node has at most one parent. A walk marked with
-    // its starting index detects only its own cycle; previous walks are done.
-    // Cut one edge per cycle before ordering so unrelated tiers retain priority.
-    for (size_t start = 0; start < links.size(); ++start)
+    for (auto& node : nodes)
+        if (auto it = visible.find(node.rank->parent); it != visible.end())
+            node.parent = it->second;
+    for (auto& start : nodes)
     {
-        size_t node = start;
-        while (node != none && links[node].visited == none)
+        auto* node = &start;
+        while (node && !node->visited)
         {
-            links[node].visited = start;
-            node = links[node].parent;
+            node->visited = &start;
+            node = node->parent;
         }
-        if (node == none || links[node].visited != start)
+        if (!node || node->visited != &start)
             continue;
-        size_t cut = node;
-        for (size_t i = links[node].parent; i != node; i = links[i].parent) cut = std::min(cut, i);
-        links[cut].parent = none;
+        auto* cut = node;
+        for (auto* p = node->parent; p != node; p = p->parent)
+            if (*p->rank < *cut->rank)
+                cut = p;
+        cut->parent = nullptr;
     }
-    std::vector<size_t> ready;
-    ready.reserve(ranked.size());
-    for (size_t i = 0; i < links.size(); ++i)
-    {
-        size_t parent = links[i].parent;
-        if (parent == none)
-            ready.push_back(i);
+    auto later = [](Node const* a, Node const* b) { return *a->rank > *b->rank; };
+    std::priority_queue<Node*, std::vector<Node*>, decltype(later)> lowest;
+    for (auto& node : nodes)
+        if (node.parent)
+            node.sibling = std::exchange(node.parent->child, &node);
         else
-        {
-            links[i].sibling = links[parent].child;
-            links[parent].child = i;
-        }
-    }
-    std::priority_queue lowest(std::greater<>{ }, std::move(ready));
+            lowest.push(&node);
+
+    std::vector<xcb_window_t> result;
+    result.reserve(nodes.size());
     while (!lowest.empty())
     {
-        size_t current = lowest.top();
+        auto* node = lowest.top();
         lowest.pop();
-        result.push_back(ranked[current].id);
-        for (size_t child = links[current].child; child != none; child = links[child].sibling) lowest.push(child);
+        result.push_back(node->rank->id);
+        for (auto* child = node->child; child; child = child->sibling) lowest.push(child);
     }
     return result;
 }

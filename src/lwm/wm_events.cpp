@@ -1,10 +1,6 @@
 #include "lwm/core/xproperty.hpp"
-#include "lwm/core/focus.hpp"
-#include "lwm/core/classification.hpp"
 #include "lwm/core/log.hpp"
 #include "wm.hpp"
-#include <cstddef>
-#include <cstring>
 #include <xcb/xcb_icccm.h>
 
 namespace lwm {
@@ -34,7 +30,7 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
     bool synthetic = event.response_type & 0x80;
     if (type == 0)
     {
-        auto const& error = reinterpret_cast<xcb_generic_error_t const&>(event);
+        auto const& error = event_as<xcb_generic_error_t>(event);
         // Unchecked requests can race with client destruction. Keep those visible
         // at DEBUG, without letting a broken client flood the diagnostic queue.
         if (error.error_code == XCB_WINDOW || error.error_code == XCB_DRAWABLE)
@@ -62,12 +58,7 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
     // Key, button, motion and crossing events share one wire layout up to the timestamp.
     if (type >= XCB_KEY_PRESS && type <= XCB_LEAVE_NOTIFY)
     {
-        constexpr auto offset = offsetof(xcb_key_press_event_t, time);
-        static_assert(offset == offsetof(xcb_button_press_event_t, time));
-        static_assert(offset == offsetof(xcb_motion_notify_event_t, time));
-        static_assert(offset == offsetof(xcb_enter_notify_event_t, time));
-        xcb_timestamp_t time;
-        std::memcpy(&time, reinterpret_cast<char const*>(&event) + offset, sizeof time);
+        auto time = event_as<xcb_key_press_event_t>(event).time;
         if (time)
             last_input_time_ = time;
     }
@@ -83,7 +74,7 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
     {
         case XCB_CONFIGURE_NOTIFY:
         {
-            auto const& e = reinterpret_cast<xcb_configure_notify_event_t const&>(event);
+            auto const& e = event_as<xcb_configure_notify_event_t>(event);
             // The root's own notification is all that announces redefined RandR monitors.
             monitors_dirty_ |= e.window == conn_.screen()->root;
             // A mismatch is usually LWM's own superseded configure, but may be an
@@ -95,77 +86,70 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
             break;
         }
         case XCB_MAP_REQUEST:
-            handle_map_request(reinterpret_cast<xcb_map_request_event_t const&>(event));
-            break;
+            return handle_map_request(event_as<xcb_map_request_event_t>(event));
         // LWM never unmaps clients, so any UnmapNotify is a withdrawal. A synthetic
         // one alone means the client unmapped before LWM mapped it, as a client or a
         // popup, so LWM unmaps it again and consumes that unmap's own notification.
         case XCB_UNMAP_NOTIFY:
         {
-            auto window = reinterpret_cast<xcb_unmap_notify_event_t const&>(event).window;
+            auto window = event_as<xcb_unmap_notify_event_t>(event).window;
             if (synthetic)
             {
                 auto unmap = xcb_unmap_window(conn_.get(), window).sequence;
                 sync_events();
-                std::erase_if(deferred_events_, [&](auto const& queued)
-                {
-                    return queued.response_type == XCB_UNMAP_NOTIFY && queued.full_sequence == unmap
-                        && reinterpret_cast<xcb_unmap_notify_event_t const&>(queued).window == window;
-                });
+                std::erase_if(
+                    deferred_events_,
+                    [&](auto const& queued)
+                    {
+                        return queued.response_type == XCB_UNMAP_NOTIFY && queued.full_sequence == unmap
+                            && event_as<xcb_unmap_notify_event_t>(queued).window == window;
+                    }
+                );
             }
-            unmanage(window, true);
-            break;
+            return unmanage(window, true);
         }
         // Only the server reports destruction and reparenting; any client can send
         // copies. A client reparented before LWM mapped it sends no UnmapNotify, and
         // the root would not see its destruction.
         case XCB_DESTROY_NOTIFY:
             if (!synthetic)
-                unmanage(reinterpret_cast<xcb_destroy_notify_event_t const&>(event).window, false);
+                unmanage(event_as<xcb_destroy_notify_event_t>(event).window, false);
             break;
         case XCB_REPARENT_NOTIFY:
-            if (auto const& reparent = reinterpret_cast<xcb_reparent_notify_event_t const&>(event);
+            if (auto const& reparent = event_as<xcb_reparent_notify_event_t>(event);
                 !synthetic && reparent.parent != conn_.screen()->root)
                 unmanage(reparent.window, false);
             break;
         case XCB_ENTER_NOTIFY:
-            handle_enter_notify(reinterpret_cast<xcb_enter_notify_event_t const&>(event));
-            break;
+            return handle_enter_notify(event_as<xcb_enter_notify_event_t>(event));
         case XCB_MOTION_NOTIFY:
-            handle_motion_notify(reinterpret_cast<xcb_motion_notify_event_t const&>(event));
-            break;
+            return handle_motion_notify(event_as<xcb_motion_notify_event_t>(event));
         case XCB_BUTTON_PRESS:
-            handle_button_press(reinterpret_cast<xcb_button_press_event_t const&>(event));
-            break;
+            return handle_button_press(event_as<xcb_button_press_event_t>(event));
         case XCB_BUTTON_RELEASE:
         {
-            auto const& release = reinterpret_cast<xcb_button_release_event_t const&>(event);
-            state_.release(release.root_x, release.root_y, release.detail);
-            break;
+            auto const& release = event_as<xcb_button_release_event_t>(event);
+            return state_.release(release.root_x, release.root_y, release.detail);
         }
         case XCB_KEY_PRESS:
-            handle_key_press(reinterpret_cast<xcb_key_press_event_t const&>(event));
-            break;
+            return handle_key_press(event_as<xcb_key_press_event_t>(event));
         case XCB_CLIENT_MESSAGE:
-            handle_client_message(reinterpret_cast<xcb_client_message_event_t const&>(event));
-            break;
+            return handle_client_message(event_as<xcb_client_message_event_t>(event));
         case XCB_CONFIGURE_REQUEST:
-            handle_configure_request(reinterpret_cast<xcb_configure_request_event_t const&>(event));
-            break;
+            return handle_configure_request(event_as<xcb_configure_request_event_t>(event));
         case XCB_PROPERTY_NOTIFY:
-            handle_property_notify(reinterpret_cast<xcb_property_notify_event_t const&>(event));
-            break;
+            return handle_property_notify(event_as<xcb_property_notify_event_t>(event));
         // A changed keyboard mapping moves keysyms to other keycodes; refreshing
         // reports whether it was one.
         case XCB_MAPPING_NOTIFY:
         {
-            auto mapping = reinterpret_cast<xcb_mapping_notify_event_t const&>(event);
+            auto mapping = event_as<xcb_mapping_notify_event_t>(event);
             if (xcb_refresh_keyboard_mapping(conn_.keysyms(), &mapping))
                 grab_keys();
             break;
         }
         case XCB_SELECTION_CLEAR:
-            if (reinterpret_cast<xcb_selection_clear_event_t const&>(event).selection == atoms_.wm_s0)
+            if (event_as<xcb_selection_clear_event_t>(event).selection == atoms_.wm_s0)
             {
                 LWM_LOG_INFO("Stopping: WM_S0 ownership transferred to another manager");
                 stop_ = RunResult::Exit;
@@ -181,12 +165,11 @@ void WindowManager::handle_map_request(xcb_map_request_event_t const& e)
 {
     if (state_.find(e.window) || state_.find_fixture(e.window))
         return;
-    xcb_window_t window = e.window;
-    auto observed = observe({ &window, 1 });
-    if (observed.empty())
-        return;
-    state_.admit(observed.front());
-    manage(observed.front());
+    for (auto const& window : observe({ &e.window, 1 }))
+    {
+        state_.admit(window);
+        manage(window);
+    }
 }
 
 // Pointer and keyboard
@@ -306,7 +289,7 @@ void WindowManager::handle_key_press(xcb_key_press_event_t const& e)
 
 void WindowManager::answer_property(xcb_window_t window, xcb_atom_t property)
 {
-    properties_.erase({ window, property });
+    outputs_.at(window).properties.erase(property);
     owed_.republish = true;
 }
 

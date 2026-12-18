@@ -119,13 +119,12 @@ revision counter advances when intent changes or an explicit effect is requested
 User-time bookkeeping is not published and does not advance it.
 
 Visibility, fullscreen ownership, effective layer/skip values, published
-`_NET_WM_STATE` values and tiled rectangles are derived. Completion owns one property
-cache of submitted bytes, which refused writes never advance; EWMH only converts
-atoms, and one size-checked writer submits every published property. LWM owns
-`_NET_WM_STATE` like any other property it publishes, so publication never reads.
-Registration order across clients and fixtures is a single `State` derivation. Per-window `Output` records cover geometry and mapping,
-border, and urgency mirrored into the application's `WM_HINTS`. Caches never drive
-domain decisions.
+`_NET_WM_STATE` values and tiled rectangles are derived. Each window's `Output`
+holds its submitted property bytes and request sequences alongside geometry,
+mapping, border and urgency. The root and supporting window use the same property
+writer. Refused writes leave the record untouched. Withdrawal removes the entire
+record and uses its final sequences to distinguish client rewrites. Caches never
+drive domain decisions. LWM owns `_NET_WM_STATE`, so publishing it requires no read.
 
 ## Operations and completion
 
@@ -181,11 +180,12 @@ never overrides another stop.
 
 Roles follow identity first: a predecessor's saved fixtures keep their role and saved
 clients stay clients; only newcomers choose a role from their window type.
-`classify()` allocates registration ranks in observation order, registers fixtures
-and surviving clients directly and returns newcomer candidates with their rank,
-rule, mode, desktop hint and initial state. Installing a candidate preserves that rank; placement dependencies
-cannot reorder registration. Adoption reserves the saved rank range before registering
-newcomers, and restoration reinstates surviving identities' saved ranks.
+`classify()` registers fixtures and surviving clients directly and reserves a
+registration rank for each newcomer. During adoption the only pending input for a
+newcomer is its observation and rank. After restoring the workspace graph,
+`install()` builds each client in place on the selected desktop. Initial state
+atoms use the same add operation as subsequent requests. A surviving client's
+observed fullscreen state uses idempotent assignment to preserve claim priority.
 
 - `admit()` handles a live map: register, place, focus when on the focused monitor
   and eligible, then claim a matching named scratchpad. An unrequested scratchpad
@@ -213,17 +213,18 @@ actions and pending scratchpad claims. Each client retains its matched actions f
 comparison with the new match; pending claims take precedence. Reload reapplies
 matching actions without claiming pending launches.
 
-Topology is the server's RandR monitor list, read again after any RandR event or
-reconfiguration of the root; notifications are coalesced. `replace_topology()` rebinds
-workspace graphs by
-output name: survivors keep complete graphs, removed outputs' clients move to output 0
-after surviving tiles, and returning outputs start fresh. A changed topology fits
-floating rectangles (clamping survivors, centering displaced clients) and clears
-index-based fullscreen-monitor hints. Identical outputs and workspace counts preserve
-revision, drags and focus traversal. Rebinding takes output identities and geometry;
-replacement workspace graphs are allocated only after detecting a topology or count
-change. A root-extent-only change recomputes dock workareas;
-settlement cancels only interactions whose captured context became invalid. Restart
+State keeps the observed RandR topology in server order. The shell reads it
+after coalescing RandR and root reconfiguration notifications. An identical
+output list skips rebinding. Topology changes, reload and restart all derive
+the left-to-right workspace graph from that observation. Outputs match by
+name. Surviving outputs retain their workspaces. Clients from removed outputs
+move to output 0 after surviving tiles. Returning outputs start fresh.
+A topology change clamps surviving floating windows to their workareas,
+centers displaced ones and clears index-based fullscreen-monitor hints. Identical outputs and workspace counts preserve
+revision, drags and focus traversal. Rebinding moves each surviving workspace
+vector intact and resizes it only as needed. A change to the root extent alone
+recomputes dock workareas. Settlement cancels only interactions whose captured
+context became invalid. Restart
 rebinding uses the same code, including workspace-count folding. Focus is repaired only
 if it became ineligible.
 
@@ -236,6 +237,8 @@ preference. A floating rectangle may be preserved, centered or translated when t
 monitor changes. Application and user floating geometry joins the monitor under its
 center.
 
+`navigate_monitor()` selects the adjacent output, optionally moves a client and
+returns a pointer destination when the configuration calls for a warp.
 Workspace operations validate destinations in State and return their results to the
 shell. A workspace switch distinguishes a successful no-op from a changed selection;
 both succeed for commands. Withdrawal discards only the departing client's drag
@@ -309,9 +312,11 @@ prefers the destination tile, then the most recent eligible tile of the current
 workspace, then sticky tiles, then floating clients by recency. Cycling keeps one MRU
 order across consecutive steps and rechecks eligibility at each step.
 
-`stacking::compute_order()` derives one bottom-to-top order for clients and fixtures;
-its tiers and transient constraints are specified in
-[X11.md](X11.md#desktops-and-root-properties). Completion reconciles a changed order,
+`stacking::compute_order()` derives one bottom-to-top order for clients and fixtures
+using visibility from the projected presentations. With transient constraints,
+a priority queue chooses the lowest available rank after cutting one edge per
+cycle. Otherwise a single sort suffices. [X11.md](X11.md#desktops-and-root-properties)
+specifies the tiers and transient constraints. Completion reconciles a changed order,
 a forwarded restack or an explicit focus against a fresh QueryTree, moving the fewest
 siblings.
 

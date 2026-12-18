@@ -33,14 +33,15 @@ void WindowManager::complete_transition()
     {
         commit_focus();
         // Explicit focus reasserts the focused state even if a client rewrote it.
-        properties_.erase({ state_.active_window(), ewmh_.get()->_NET_WM_STATE });
+        if (auto active = state_.active_window())
+            outputs_.at(active).properties.erase(ewmh_.get()->_NET_WM_STATE);
     }
     for (auto const& projected : clients)
         publish_properties(*projected.client, outputs_.at(projected.client->id));
     publish_fixtures();
     if (revised)
         publish_root(clients);
-    auto restacked = restack(fullscreen, focus_request || owed.restack);
+    auto restacked = restack(clients, focus_request || owed.restack);
     if (owed.withdrawn)
     {
         uint32_t const withdrawn[] = { XCB_ICCCM_WM_STATE_WITHDRAWN, 0 };
@@ -158,14 +159,13 @@ bool WindowManager::publish(
     xcb_window_t window, xcb_atom_t property, xcb_atom_t type, uint8_t format, std::optional<std::string_view> bytes
 )
 {
-    auto key = std::pair{ window, property };
-    auto it = properties_.lower_bound(key);
-    if (it != properties_.end() && it->first == key && it->second.value == bytes)
+    auto& properties = outputs_[window].properties;
+    if (auto it = properties.find(property); it != properties.end() && it->second.value == bytes)
         return false;
     auto sequence = write_property(window, property, type, format, bytes);
     if (!sequence)
         return false;
-    properties_.insert_or_assign(it, key, Published{ std::optional<std::string>{ bytes }, *sequence });
+    properties.insert_or_assign(property, Published{ std::optional<std::string>{ bytes }, *sequence });
     return true;
 }
 
@@ -239,7 +239,7 @@ void WindowManager::publish_properties(Client const& client, Output& output)
 void WindowManager::publish_urgency(Client const& client, Output& output)
 {
     // Panels use client-list changes to refresh urgency, even when the hint already matches.
-    properties_.erase({ conn_.screen()->root, ewmh_.get()->_NET_CLIENT_LIST });
+    outputs_[conn_.screen()->root].properties.erase(ewmh_.get()->_NET_CLIENT_LIST);
     bool urgent = client.urgency.active();
     output.urgent = urgent;
     xcb_icccm_wm_hints_t hints{ };
@@ -329,9 +329,9 @@ void WindowManager::publish_root(std::span<State::Projected const> clients)
 // queries the tree to repair the server order, including external restacks.
 // Other operations leave an unchanged order alone. Returns the first restack's
 // request sequence, if any.
-std::optional<uint32_t> WindowManager::restack(State::FullscreenVisibility const& fullscreen, bool reassert)
+std::optional<uint32_t> WindowManager::restack(std::span<State::Projected const> clients, bool reassert)
 {
-    auto order = stacking::compute_order(state_, fullscreen);
+    auto order = stacking::compute_order(state_, clients);
     bool changed = publish(conn_.screen()->root, ewmh_.get()->_NET_CLIENT_LIST_STACKING, XCB_ATOM_WINDOW, order);
     if ((!changed && !reassert) || order.size() < 2)
         return std::nullopt;
@@ -363,6 +363,8 @@ void WindowManager::restore_withdrawn(xcb_window_t window, State::Presentation c
 // relinquish ownership. Completion releases the X resources in either case.
 void WindowManager::unmanage(xcb_window_t window, bool restore)
 {
+    if (!state_.find(window) && !state_.find_fixture(window))
+        return;
     if (restore)
     {
         if (auto geometry = state_.withdraw(window))
@@ -370,8 +372,7 @@ void WindowManager::unmanage(xcb_window_t window, bool restore)
     }
     else
         state_.erase(window);
-    if (outputs_.contains(window))
-        owed_.withdrawn = window;
+    owed_.withdrawn = window;
 }
 
 void WindowManager::release_window(xcb_window_t window)
@@ -388,17 +389,24 @@ void WindowManager::release_window(xcb_window_t window)
 void WindowManager::forget_withdrawn(xcb_window_t window)
 {
     auto* e = ewmh_.get();
+    auto output = outputs_.extract(window);
+    auto const& properties = output.mapped().properties;
     for (auto atom : { e->_NET_WM_STATE, e->_NET_WM_DESKTOP })
-        if (auto it = properties_.find({ window, atom }); it != properties_.end()
-            && std::ranges::none_of(deferred_events_, [&](auto const& event)
-            {
-                auto const& notify = reinterpret_cast<xcb_property_notify_event_t const&>(event);
-                return event.response_type == XCB_PROPERTY_NOTIFY && notify.window == window && notify.atom == atom
-                    && static_cast<int32_t>(event.full_sequence - it->second.sequence) > 0;
-            }))
+    {
+        auto it = properties.find(atom);
+        if (it == properties.end())
+            continue;
+        auto rewritten = [&](auto const& event)
+        {
+            if (event.response_type != XCB_PROPERTY_NOTIFY)
+                return false;
+            auto notify = event_as<xcb_property_notify_event_t>(event);
+            return notify.window == window && notify.atom == atom
+                && static_cast<int32_t>(event.full_sequence - it->second.sequence) > 0;
+        };
+        if (std::ranges::none_of(deferred_events_, rewritten))
             xcb_delete_property(conn_.get(), window, atom);
-    properties_.erase(properties_.lower_bound({ window, 0 }), properties_.upper_bound({ window, UINT32_MAX }));
-    outputs_.erase(window);
+    }
 }
 
 } // namespace lwm

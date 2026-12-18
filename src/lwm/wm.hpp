@@ -1,13 +1,13 @@
 #pragma once
 
 #include "lwm/config/config.hpp"
+#include "lwm/core/command.hpp"
 #include "lwm/core/connection.hpp"
 #include "lwm/core/ewmh.hpp"
-#include "lwm/core/command.hpp"
 #include "lwm/core/state.hpp"
 #include <deque>
 #include <expected>
-#include <map>
+#include <flat_map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -57,10 +57,20 @@ private:
         xcb_atom_t lwm_restart;
     };
 
-    // Last published window state outside plain properties; forget an externally
-    // changed field to reconcile it. Domain decisions must use State, not caches.
+    // Last submitted bytes (nullopt records deletion); refused writes are not recorded.
+    // An unknown property is always written, so a fresh WM replaces stale values.
+    // A notification carrying a later sequence than LWM's write is another client's change.
+    struct Published
+    {
+        std::optional<std::string> value;
+        uint32_t sequence = 0;
+    };
+
+    // One output lifetime per window, including root and supporting window.
+    // Domain decisions use State, never these submitted values.
     struct Output
     {
+        std::flat_map<xcb_atom_t, Published> properties;
         bool mapped = false; ///< Clients map once their first geometry is submitted
         std::optional<State::Presentation> presentation; ///< Last submitted server rectangle and border
         std::optional<uint32_t> border_color;
@@ -72,15 +82,6 @@ private:
     Atoms atoms_{ };
     State state_;
     std::unordered_map<xcb_window_t, Output> outputs_;
-    // Last submitted bytes (nullopt records deletion); refused writes are not recorded.
-    // An unknown property is always written, so a fresh WM replaces stale values.
-    // A notification carrying a later sequence than LWM's write is another client's change.
-    struct Published
-    {
-        std::optional<std::string> value;
-        uint32_t sequence = 0;
-    };
-    std::map<std::pair<xcb_window_t, xcb_atom_t>, Published> properties_;
     std::string config_path_;
     xcb_window_t wm_window_ = XCB_NONE; ///< Owns WM_S0, the EWMH supporting check and IPC
 
@@ -135,7 +136,7 @@ private:
     // batch admission and single-property updates.
     // Adoption requires viewability.
     std::vector<WindowObservation> observe(std::span<xcb_window_t const> windows, State::Admission const* adoption = nullptr);
-    std::vector<xcb_atom_t> read_protocols(xcb_window_t window) const;
+    bool supports_protocol(xcb_window_t window, xcb_atom_t protocol) const;
     uint32_t read_user_time(xcb_window_t window) const;
     void handle_property_notify(xcb_property_notify_event_t const& event);
 
@@ -165,7 +166,7 @@ private:
     void publish_urgency(Client const& client, Output& output);
     void publish_fixtures();
     void publish_root(std::span<State::Projected const> clients);
-    std::optional<uint32_t> restack(State::FullscreenVisibility const& fullscreen, bool reassert);
+    std::optional<uint32_t> restack(std::span<State::Projected const> clients, bool reassert);
     void restore_withdrawn(xcb_window_t window, State::Presentation const& presentation);
     void unmanage(xcb_window_t window, bool restore);
     // Drops LWM's button grab and event selection on a window it no longer tracks.
@@ -194,7 +195,6 @@ private:
     // Window actions act on `active`: the active window, or for a mouse binding the
     // client State chose, which is none over the root.
     std::expected<void, std::string> execute(Action const& action, std::string_view source, xcb_window_t active);
-    void warp_to_monitor(Monitor const& monitor);
 
     // wm_ipc.cpp
     void handle_command(xcb_window_t requester);

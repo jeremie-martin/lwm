@@ -19,41 +19,13 @@ size_t wrap(int64_t index, size_t size)
     return static_cast<size_t>((index % count + count) % count);
 }
 
-void merge_membership(Workspace& target, Workspace& source)
+// Fold surplus workspaces into the last one. Removed outputs contribute
+// only membership, after all surviving tiles and preferences.
+void merge_membership(Workspace& target, Workspace const& source)
 {
-    target.windows.insert(target.windows.end(), source.windows.begin(), source.windows.end());
-    if (target.preferred_tile == XCB_NONE)
+    target.windows.append_range(source.windows);
+    if (!target.preferred_tile)
         target.preferred_tile = source.preferred_tile;
-}
-
-// Transfer complete workspace state for surviving outputs; discovery supplies
-// fresh geometry. A smaller count folds removed workspaces into the last one;
-// additional workspaces keep defaults. Removed outputs, which have no destination,
-// fall back to output 0 after surviving members, keeping their relative order.
-std::vector<std::optional<size_t>> preserve_workspaces(std::span<Monitor> previous, std::span<Monitor> discovered)
-{
-    std::vector<std::optional<size_t>> destinations(previous.size());
-    for (size_t old = 0; old < previous.size(); ++old)
-    {
-        auto target = std::ranges::find(discovered, previous[old].name, &Monitor::name);
-        if (target == discovered.end())
-            continue;
-        destinations[old] = static_cast<size_t>(target - discovered.begin());
-        auto& source = previous[old];
-        size_t last = target->workspaces.size() - 1;
-        for (size_t w = 0; w < source.workspaces.size(); ++w)
-            if (w <= last)
-                target->workspaces[w] = std::move(source.workspaces[w]);
-            else
-                merge_membership(target->workspaces[last], source.workspaces[w]);
-        source.workspaces.clear();
-        target->current_workspace = std::min(source.current_workspace, last);
-        target->previous_workspace = std::min(source.previous_workspace, last);
-    }
-    for (auto& source : previous)
-        for (size_t w = 0; w < source.workspaces.size(); ++w)
-            merge_membership(discovered[0].workspaces[std::min(w, discovered[0].workspaces.size() - 1)], source.workspaces[w]);
-    return destinations;
 }
 
 } // namespace
@@ -124,11 +96,6 @@ void State::insert(Client client)
     client.mru_order = 0;
     if (client.fullscreen())
         client.fullscreen_claim = next_claim_++;
-    insert_registered(std::move(client));
-}
-
-void State::insert_registered(Client client)
-{
     assert(client.monitor < monitors_.size() && client.workspace < monitors_[client.monitor].workspaces.size());
     assert(client.order < next_order_);
     mutated();
@@ -163,14 +130,13 @@ void State::erase(xcb_window_t id)
         mutated();
         return;
     }
-    auto const* client = find(id);
-    if (!client)
-        return;
-    mutated();
-    if (client->tiled())
-        detach(*client);
-    release_scratchpad(id);
-    clients_.erase(id);
+    if (auto client = clients_.extract(id))
+    {
+        mutated();
+        if (client.mapped().tiled())
+            detach(client.mapped());
+        release_scratchpad(id);
+    }
 }
 
 std::optional<State::Presentation> State::withdraw(xcb_window_t id)
@@ -409,14 +375,24 @@ void State::hover(xcb_window_t window, int16_t x, int16_t y)
     focus(XCB_NONE);
 }
 
-bool State::focus_adjacent_monitor(int direction)
+std::optional<std::pair<int32_t, int32_t>> State::navigate_monitor(int direction, xcb_window_t move)
 {
     if (monitors_.size() <= 1)
-        return false;
-    size_t target = wrap(static_cast<int>(focused_monitor_) + direction, monitors_.size());
-    focus_monitor(target);
-    focus_fallback(target);
-    return true;
+        return std::nullopt;
+    auto source = move ? require(move).monitor : focused_monitor_;
+    auto target = wrap(static_cast<int64_t>(source) + direction, monitors_.size());
+    auto const& destination = monitors_[target];
+    if (move)
+    {
+        relocate(move, target, destination.current_workspace, RelocationGeometry::Center).value();
+        focus(move);
+    }
+    else
+    {
+        focus_monitor(target);
+        focus_fallback(target);
+    }
+    return config_.focus.warp_cursor_on_monitor_change ? std::optional{ center(destination.geometry) } : std::nullopt;
 }
 
 // Placement and mode
@@ -534,22 +510,10 @@ void State::toggle_floating(xcb_window_t id)
     auto const& client = require(id);
     if (client.fullscreen() || client.iconic)
         return;
-    bool floating = !client.tiled();
-    if (floating)
+    if (!client.tiled())
         maximize(id, false, false);
-    this->floating(id, !floating);
+    floating(id, client.tiled());
     focus(id);
-}
-
-bool State::move_to_monitor(int direction)
-{
-    auto const* client = find(active_window_);
-    if (!client || monitors_.size() <= 1)
-        return false;
-    size_t target = wrap(static_cast<int>(client->monitor) + direction, monitors_.size());
-    relocate(client->id, target, monitors_[target].current_workspace, RelocationGeometry::Center).value();
-    focus(client->id);
-    return true;
 }
 
 void State::geometry(xcb_window_t id, Geometry rectangle)
@@ -571,7 +535,7 @@ void State::swap_tile(int offset)
     auto fullscreen = fullscreen_visibility();
     std::vector<size_t> eligible;
     for (size_t i = 0; i < workspace.windows.size(); ++i)
-        if (auto const& client = require(workspace.windows[i]); !client.fullscreen() && visible(client, fullscreen))
+        if (participates(require(workspace.windows[i]), fullscreen))
             eligible.push_back(i);
     auto tile = focus::tile(*this, focused_monitor_, fullscreen);
     auto it = std::ranges::find_if(eligible, [&](auto i) { return workspace.windows[i] == tile; });
@@ -590,7 +554,7 @@ void State::iconic(xcb_window_t id, bool enabled)
 {
     if (require(id).iconic == enabled)
         return;
-    assert(!enabled || scratchpad_claim(id) || pooled(id));
+    assert(!enabled || is_scratchpad(id));
     auto& c = edit(id);
     c.iconic = enabled;
     auto& workspace = monitors_[c.monitor].workspaces[c.workspace];
@@ -633,14 +597,9 @@ void State::request_fullscreen(xcb_window_t id)
 
 void State::maximize(xcb_window_t id, bool horizontal, bool vertical)
 {
-    auto const& current = require(id);
-    if (current.fullscreen())
-        horizontal = vertical = false;
-    if (current.maximized_horz == horizontal && current.maximized_vert == vertical)
-        return;
-    auto& c = edit(id);
-    c.maximized_horz = horizontal;
-    c.maximized_vert = vertical;
+    auto& client = clients_.at(id);
+    assign(client.maximized_horz, horizontal && !client.fullscreen());
+    assign(client.maximized_vert, vertical && !client.fullscreen());
 }
 
 void State::modal(xcb_window_t id, bool enabled) { assign(clients_.at(id).modal, enabled); }
@@ -757,14 +716,8 @@ void State::configure(Config config)
     mutated();
     end_drag(false);
     config_ = std::move(config);
-    // A changed workspace count rebinds like a topology change: windows beyond
-    // the new count fold into the last workspace.
     if (!monitors_.empty())
-    {
-        std::vector<Topology::Output> outputs;
-        for (auto const& monitor : monitors_) outputs.push_back({ monitor.name, monitor.geometry });
-        rebind(std::move(outputs));
-    }
+        rebind();
     reconcile_scratchpads();
     reapply_rules();
 }
@@ -775,19 +728,9 @@ void State::replace_topology(Topology topology)
 {
     assert(!topology.outputs.empty());
     // The root extent shapes dock projections even when the outputs are unchanged.
-    assign(screen_, topology.screen);
-    // Renumbered heads change what index-based monitor hints name.
-    auto heads = std::ranges::to<std::vector>(topology.outputs | std::views::transform(&Topology::Output::geometry));
-    if (heads_ != heads)
-    {
-        mutated();
-        if (!heads_.empty())
-            for (auto& [id, c] : clients_) c.fullscreen_monitors.reset();
-        heads_ = std::move(heads);
-    }
-    // Monitors are numbered left to right.
-    std::ranges::stable_sort(topology.outputs, { }, [](auto const& output) { return output.geometry.x; });
-    rebind(std::move(topology.outputs));
+    assign(topology_.screen, topology.screen);
+    if (assign(topology_.outputs, std::move(topology.outputs)))
+        rebind(true);
 }
 
 // Each monitor reserves the deepest projection of any dock on each edge.
@@ -798,7 +741,7 @@ Geometry State::working_area(Monitor const& monitor) const
     {
         if (fixture.role != WindowRole::Dock)
             continue;
-        auto projected = monitor_strut(fixture.strut, screen_, monitor.geometry);
+        auto projected = monitor_strut(fixture.strut, topology_.screen, monitor.geometry);
         strut.left = std::max(strut.left, projected.left);
         strut.right = std::max(strut.right, projected.right);
         strut.top = std::max(strut.top, projected.top);
@@ -807,32 +750,30 @@ Geometry State::working_area(Monitor const& monitor) const
     return lwm::working_area(monitor.geometry, strut);
 }
 
-void State::rebind(std::vector<Topology::Output> outputs)
+void State::rebind(bool heads_changed)
 {
-    assert(!outputs.empty());
-    // Configuration changes and restoration share reconciliation before the
-    // unchanged-topology fast path; inactive workspaces obey the same bounds.
+    // Keep server order intact. Only the workspace graph is numbered left to right.
+    std::vector<Monitor> monitors;
+    for (auto const& output : topology_.outputs) monitors.push_back({ output.name, output.geometry });
+    std::ranges::stable_sort(monitors, { }, [](Monitor const& m) { return m.geometry.x; });
+    auto count = config_.workspaces.size();
+    bool topology_changed = !std::ranges::equal(
+        monitors_,
+        monitors,
+        [](auto const& a, auto const& b) { return a.name == b.name && a.geometry == b.geometry; }
+    );
+    // A changed graph on restart or a new server order can both invalidate
+    // head indices, even when the left-to-right monitor order stays the same.
+    if (heads_changed || topology_changed)
+        for (auto& [id, client] : clients_) client.fullscreen_monitors.reset();
+    // Reload and restart reconcile inactive ratios even on the unchanged path.
     for (auto& monitor : monitors_)
         for (auto& workspace : monitor.workspaces)
             for (auto& [address, ratio] : workspace.split_ratios)
                 assign(ratio, config_.layout.clamp_ratio(ratio));
-    bool topology_changed = !std::ranges::equal(monitors_, outputs, [](auto const& a, auto const& b)
-        { return a.name == b.name && a.geometry == b.geometry; });
-    if (!topology_changed && std::ranges::all_of(monitors_, [&](auto const& monitor)
-        { return monitor.workspaces.size() == config_.workspaces.size(); }))
-    {
-        // The root extent can change without changing the outputs; its only
-        // domain consequence is the derived dock projection. Settle validates drags.
+    if (!topology_changed
+        && std::ranges::all_of(monitors_, [count](auto const& m) { return m.workspaces.size() == count; }))
         return;
-    }
-    std::vector<Monitor> monitors;
-    for (auto& output : outputs)
-    {
-        Workspace workspace;
-        workspace.layout_strategy = config_.layout.strategy;
-        monitors.push_back({ std::move(output.name), output.geometry,
-                             std::vector<Workspace>(config_.workspaces.size(), workspace) });
-    }
     mutated();
     end_drag(false);
     focus_cycle_.clear();
@@ -853,30 +794,43 @@ void State::rebind(std::vector<Topology::Output> outputs)
             );
         }
     }
-    auto previous = std::move(monitors_);
-    auto destinations = preserve_workspaces(previous, monitors);
-    focused_monitor_ = focused_monitor_ < destinations.size() ? destinations[focused_monitor_].value_or(0) : 0;
+    std::vector<std::optional<size_t>> destinations(monitors_.size());
+    size_t last = count - 1;
+    Workspace initial{ .layout_strategy = config_.layout.strategy };
+    for (auto [index, target] : monitors | std::views::enumerate)
+    {
+        auto source = std::ranges::find(monitors_, target.name, &Monitor::name);
+        if (source != monitors_.end())
+        {
+            destinations[source - monitors_.begin()] = index;
+            target.current_workspace = std::min(source->current_workspace, last);
+            target.previous_workspace = std::min(source->previous_workspace, last);
+            target.workspaces = std::move(source->workspaces);
+            for (size_t w = count; w < target.workspaces.size(); ++w)
+                merge_membership(target.workspaces[last], target.workspaces[w]);
+        }
+        target.workspaces.resize(count, initial);
+    }
+    for (auto const& [source, destination] : std::views::zip(monitors_, destinations))
+        if (!destination)
+            for (size_t w = 0; w < source.workspaces.size(); ++w)
+                merge_membership(monitors.front().workspaces[std::min(w, last)], source.workspaces[w]);
+    focused_monitor_ = destinations.empty() ? 0 : destinations[focused_monitor_].value_or(0);
     monitors_ = std::move(monitors);
     for (auto& [id, c] : clients_)
     {
         bool displaced = !destinations[c.monitor];
         c.monitor = destinations[c.monitor].value_or(0);
-        c.workspace = std::min(c.workspace, monitors_[c.monitor].workspaces.size() - 1);
+        c.workspace = std::min(c.workspace, last);
         forget_missing_tile_slot(c);
-        // An unchanged topology preserves intentional off-workarea geometry
-        // and index-based monitor hints.
-        if (topology_changed)
-        {
-            c.fullscreen_monitors.reset();
-            // A displaced client is placed afresh; others are kept within the workarea.
-            if (auto* mode = floating_mode(c))
-            {
-                auto area = working_area(monitors_[c.monitor]);
-                auto& rectangle = mode->geometry;
-                rectangle = displaced ? floating::place_floating(area, rectangle.width, rectangle.height, std::nullopt)
-                                      : floating::clamp_to_area(area, rectangle);
-            }
-        }
+        auto* mode = floating_mode(c);
+        if (!topology_changed || !mode)
+            continue;
+        // A displaced client is placed afresh. Survivors keep their offset where possible.
+        auto area = working_area(monitors_[c.monitor]);
+        auto& rectangle = mode->geometry;
+        rectangle = displaced ? floating::place_floating(area, rectangle.width, rectangle.height, std::nullopt)
+                              : floating::clamp_to_area(area, rectangle);
     }
 }
 

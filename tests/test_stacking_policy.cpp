@@ -18,7 +18,7 @@ struct Scene
     {
         if (active != XCB_NONE)
             test::focus(state, active);
-        return stacking::compute_order(state, state.fullscreen_visibility());
+        return stacking::compute_order(state, state.project(state.fullscreen_visibility()));
     }
 };
 }

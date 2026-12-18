@@ -13,14 +13,6 @@
 
 namespace lwm {
 
-namespace {
-// The frame around an observed window's current server rectangle.
-Geometry observed_frame(WindowObservation const& window, uint32_t border)
-{
-    return outset(window.geometry.value_or(Geometry{ 0, 0, 300, 200 }), border);
-}
-}
-
 // One temporary index serves both staged X reads and graph restoration.
 State::Admission::Admission(restart::Snapshot const* saved)
     : snapshot(saved)
@@ -40,75 +32,86 @@ WindowRole State::Admission::role(WindowObservation const& window) const
     return classify_window_type(window.type, window.transient_for != XCB_NONE).role;
 }
 
-// Registration order is reserved in observation order, before placement or
-// restoration can reorder clients. Only newcomers need placement later.
-std::optional<Client> State::classify(WindowObservation const& window, Admission const& admission)
+// Reserve newcomers' ranks now, but place them only after the saved
+// workspaces and every dock reservation are known.
+std::optional<uint64_t> State::classify(WindowObservation const& window, Admission const& admission)
 {
-    // Only docks are observed with a reservation.
-    switch (auto role = admission.role(window))
+    auto id = window.id;
+    auto role = admission.role(window);
+    if (role == WindowRole::Client)
     {
-        case WindowRole::Dock:
-        case WindowRole::Desktop:
-            if (auto saved = admission.fixtures.find(window.id); saved != admission.fixtures.end())
-                fixtures_.emplace(window.id, Fixture{ *saved->second, window.strut });
-            else
-                insert_fixture(window.id, role, window.strut);
-            return std::nullopt;
-        case WindowRole::Popup:
-            return std::nullopt;
-        case WindowRole::Client:
-            break;
+        auto saved = admission.clients.find(id);
+        if (saved == admission.clients.end())
+            return register_window(id);
+        auto& client = register_client(window, *saved->second);
+        next_recency_ = std::max(next_recency_, client.mru_order + 1);
+        // Only these application properties supersede saved intent. Idempotent
+        // fullscreen assignment retains a surviving claim's original priority.
+        auto states = window.states;
+        client.sticky = states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP;
+        client.modal = states.has(WindowState::Modal);
+        fullscreen(id, states.has(WindowState::Fullscreen));
+        maximize(id, states.has(WindowState::MaximizedHorz), states.has(WindowState::MaximizedVert));
     }
-    Client client;
-    client.id = window.id;
+    else if (role != WindowRole::Popup)
+    {
+        if (auto saved = admission.fixtures.find(id); saved != admission.fixtures.end())
+            fixtures_.emplace(id, Fixture{ *saved->second, window.strut });
+        else
+            insert_fixture(id, role, window.strut);
+    }
+    return std::nullopt;
+}
+
+// Install private intent once, then overlay the application's current properties.
+// Membership of survivors comes from the saved graph, including tile order.
+Client& State::register_client(WindowObservation const& window, ClientIntent intent)
+{
+    mutated();
+    auto [it, inserted] = clients_.try_emplace(window.id, std::move(intent));
+    assert(inserted);
+    auto& client = it->second;
     client.transient_for = window.transient_for;
     client.wm_class_name = window.wm_class_name;
     client.wm_class = window.wm_class;
     client.name = window.name;
     client.ewmh_type = window.type;
-    auto const* rule = match_window_rules(config_.rules, client);
-    if (rule)
-        client.rule = *rule;
-    auto const& states = window.states;
-    client.sticky = states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP;
-    client.modal = states.has(WindowState::Modal);
-    client.accepts_input = window.accepts_input;
-    client.supports_take_focus = window.supports_take_focus;
-    bool fullscreen = states.has(WindowState::Fullscreen);
-    client.maximized_horz = !fullscreen && states.has(WindowState::MaximizedHorz);
-    client.maximized_vert = !fullscreen && states.has(WindowState::MaximizedVert);
+    focus_hints(window.id, window.accepts_input, window.supports_take_focus);
+    match_rule(window.id);
+    return client;
+}
 
-    // Restore private intent only. The application decides fullscreen, but a
-    // surviving claim keeps its rank. Membership comes from the saved graph.
-    if (auto saved = admission.clients.find(window.id); saved != admission.clients.end())
-    {
-        static_cast<ClientIntent&>(client) = *saved->second;
-        if (!fullscreen)
-            client.fullscreen_claim = 0;
-        else if (!client.fullscreen())
-            client.fullscreen_claim = next_claim_++;
-        next_recency_ = std::max(next_recency_, client.mru_order + 1);
-        clients_.emplace(window.id, std::move(client));
-        return std::nullopt;
-    }
-    client.order = register_window(window.id);
-    client.fullscreen_claim = fullscreen ? next_claim_++ : 0;
+ScratchpadConfig const* State::install(WindowObservation const& window, uint64_t order, bool live)
+{
+    auto& client = register_client(window, { .id = window.id, .order = order });
+    auto const& rule = client.rule;
     auto natural = default_floating(client);
-    // Mode and border shape the first frame; later rule actions refine its placement.
+    // Live scratchpad matches start hidden and floating, so they neither tile
+    // nor take focus before the slot is claimed.
+    auto const* scratchpad = live ? match_scratchpad(client) : nullptr;
+    client.iconic = scratchpad != nullptr;
     client.borderless = rule && rule->borderless.value_or(false);
-    if (rule && rule->floating ? *rule->floating : natural.value_or(false))
-        client.mode = FloatingMode{ observed_frame(window, border(client)) };
+    if (scratchpad || (rule && rule->floating ? *rule->floating : natural.value_or(false)))
+        client.mode = FloatingMode{ outset(window.geometry.value_or(Geometry{ 0, 0, 300, 200 }), border(client)) };
     LWM_LOG_DEBUG(
         "Client observed: window={:#x} transient_for={:#x} natural={} resolved={} rules_matched={}",
         window.id,
         window.transient_for,
         natural ? (*natural ? "floating" : "tiled") : "retained",
         client_kind_str(client),
-        rule != nullptr
+        rule.has_value()
     );
+    auto states = window.states;
+    if (window.urgent)
+        states.set(WindowState::DemandsAttention);
+    if (window.desktop == STICKY_DESKTOP)
+        states.set(WindowState::Sticky);
+    request_states(client.id, StateChange::Add, states);
+    client.fullscreen_monitors = window.fullscreen_monitors;
+
     // A sticky client is on every desktop, so an index cannot also pin it.
     client.monitor = focused_monitor_;
-    client.workspace = monitors_[client.monitor].current_workspace;
+    client.workspace = monitors_[focused_monitor_].current_workspace;
     if (window.desktop && !client.sticky)
     {
         if (auto placement = desktop_placement(*window.desktop))
@@ -119,33 +122,17 @@ std::optional<Client> State::classify(WindowObservation const& window, Admission
         else
             LWM_LOG_WARN("Ignoring out-of-range _NET_WM_DESKTOP: window={:#x} desktop={}", window.id, *window.desktop);
     }
-    if (states.has(WindowState::Above) || states.has(WindowState::Below))
-        client.preferences.layer = states.has(WindowState::Above) ? LayerHint::Above : LayerHint::Below;
-    if (states.has(WindowState::SkipTaskbar))
-        client.preferences.skip_taskbar = true;
-    if (states.has(WindowState::SkipPager))
-        client.preferences.skip_pager = true;
-    client.urgency.app = states.has(WindowState::DemandsAttention) || window.urgent;
-    client.fullscreen_monitors = window.fullscreen_monitors;
-    return client;
+    if (client.tiled())
+        attach(client);
+    return scratchpad;
 }
 
-// A live map: placement, rules and focus follow registration. An unrequested
-// scratchpad match starts hidden and floating, so it neither tiles nor takes
-// focus before its claim.
 void State::admit(WindowObservation const& window)
 {
-    auto candidate = classify(window, nullptr);
-    if (!candidate)
+    auto order = classify(window, nullptr);
+    if (!order)
         return;
-    auto const* scratchpad = match_scratchpad(*candidate);
-    if (scratchpad)
-    {
-        candidate->iconic = true;
-        if (!floating_mode(*candidate))
-            candidate->mode = FloatingMode{ observed_frame(window, border(*candidate)) };
-    }
-    insert_registered(std::move(*candidate));
+    auto const* scratchpad = install(window, *order, true);
     if (auto placement = prepare_placement(window.id, window.size_hints))
         finish_placement(window.id, *placement, window.unmanaged_parent);
     if (auto const& admitted = require(window.id); admitted.monitor == focused_monitor_ && focusable(admitted))
@@ -178,38 +165,32 @@ void State::adopt(
         for (auto const& fixture : handoff->fixtures) next_order_ = std::max(next_order_, fixture.order + 1);
     }
     auto first_new_claim = next_claim_;
-    std::vector<Client> newcomers;
-    std::unordered_map<xcb_window_t, WindowObservation const*> pending;
+    std::vector<std::pair<WindowObservation const*, uint64_t>> newcomers;
     for (auto const& window : windows)
-        if (auto client = classify(window, admission))
-        {
-            newcomers.push_back(std::move(*client));
-            pending.emplace(window.id, &window);
-        }
+        if (auto order = classify(window, admission))
+            newcomers.emplace_back(&window, *order);
     if (handoff)
         restore_graph(*handoff);
-    for (auto& client : newcomers)
+    std::unordered_map<xcb_window_t, WindowObservation const*> pending;
+    for (auto [window, order] : newcomers)
     {
-        if (!client.desktop_pinned)
-        {
-            client.monitor = focused_monitor_;
-            client.workspace = monitors_[focused_monitor_].current_workspace;
-        }
-        insert_registered(std::move(client));
+        install(*window, order, false);
+        pending.emplace(window->id, window);
     }
 
     // Resolve every newcomer's placement and rule effects before deriving any
     // parent rectangle. Parents precede children in both passes; the complete
     // tiled scene therefore shapes even mixed-mode transient chains.
     std::vector<std::pair<WindowObservation const*, PlacementGeometry>> placements;
-    for (auto const& window : windows)
+    std::vector<WindowObservation const*> chain;
+    for (auto* window : newcomers | std::views::keys)
     {
-        std::vector<WindowObservation const*> chain;
-        for (auto next = window.id; auto node = pending.extract(next); next = node.mapped()->transient_for)
+        chain.clear();
+        for (auto next = window->id; auto node = pending.extract(next); next = node.mapped()->transient_for)
             chain.push_back(node.mapped());
-        for (auto it = chain.rbegin(); it != chain.rend(); ++it)
-            if (auto placement = prepare_placement((*it)->id, (*it)->size_hints))
-                placements.emplace_back(*it, *placement);
+        for (auto* member : chain | std::views::reverse)
+            if (auto placement = prepare_placement(member->id, member->size_hints))
+                placements.emplace_back(member, *placement);
     }
     // Claims made during adoption, by applications or rules, rank in observation
     // order rather than dependency order, after every surviving claim.
@@ -232,9 +213,7 @@ void State::adopt(
     // Pending launches claim only windows that mapped while the WM was absent; saved
     // clients keep the roles they had, as without a restart.
     if (handoff)
-        for (auto const& window : windows)
-            if (find(window.id) && !admission.clients.contains(window.id))
-                claim_pending_scratchpad(window.id);
+        for (auto* window : newcomers | std::views::keys) claim_pending_scratchpad(window->id);
 }
 
 // Live admission and batch adoption share preparation and geometry resolution.
@@ -313,7 +292,7 @@ void State::finish_placement(xcb_window_t id, PlacementGeometry const& placement
 void State::apply_default_mode(xcb_window_t id)
 {
     auto const& c = require(id);
-    if (!c.preferences.floating && !scratchpad_claim(id) && !pooled(id))
+    if (!c.preferences.floating && !is_scratchpad(id))
         if (auto floating = default_floating(c))
             set_mode(id, *floating);
 }
@@ -435,12 +414,10 @@ void State::transient(xcb_window_t id, xcb_window_t parent)
 void State::restore_graph(restart::Snapshot const& snapshot)
 {
     mutated();
-    std::vector<Topology::Output> discovered;
-    for (auto const& monitor : monitors_) discovered.push_back({ monitor.name, monitor.geometry });
     monitors_ = snapshot.monitors;
     focused_monitor_ = snapshot.focused_monitor;
     for (auto& [id, client] : clients_) forget_missing_tile_slot(client);
-    rebind(std::move(discovered));
+    rebind();
     // Filter only after merging: surviving workspace preferences have precedence
     // over incoming ones, even when their former target disappeared during exec.
     for (auto& monitor : monitors_)

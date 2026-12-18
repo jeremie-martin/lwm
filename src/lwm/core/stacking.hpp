@@ -6,8 +6,8 @@
 namespace lwm::stacking {
 
 // One bottom-to-top order for every client and fixture, derived from state and
-// a shared fullscreen visibility projection.
-std::vector<xcb_window_t> compute_order(State const& state, State::FullscreenVisibility const& fullscreen);
+// the presentations already derived for this operation.
+std::vector<xcb_window_t> compute_order(State const& state, std::span<State::Projected const> clients);
 
 struct StackMove
 {

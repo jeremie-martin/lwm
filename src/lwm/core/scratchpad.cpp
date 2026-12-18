@@ -8,16 +8,7 @@
 
 namespace lwm {
 
-NamedScratchpad const* State::named_scratchpad(std::string_view name) const
-{
-    auto it = std::ranges::find(named_scratchpads_, name, &NamedScratchpad::name);
-    return it == named_scratchpads_.end() ? nullptr : &*it;
-}
-
-NamedScratchpad* State::slot(std::string_view name)
-{
-    return const_cast<NamedScratchpad*>(std::as_const(*this).named_scratchpad(name));
-}
+NamedScratchpad const* State::named_scratchpad(std::string_view name) const { return slot(name); }
 
 NamedScratchpad const* State::scratchpad_claim(xcb_window_t id) const
 {
@@ -27,7 +18,7 @@ NamedScratchpad const* State::scratchpad_claim(xcb_window_t id) const
     return it == named_scratchpads_.end() ? nullptr : &*it;
 }
 
-bool State::pooled(xcb_window_t id) const { return std::ranges::find(scratchpad_pool_, id) != scratchpad_pool_.end(); }
+bool State::pooled(xcb_window_t id) const { return std::ranges::contains(scratchpad_pool_, id); }
 
 void State::release_scratchpad(xcb_window_t id)
 {
@@ -53,36 +44,59 @@ void State::reconcile_scratchpads()
             iconic(slot.claimed_window(), false);
 }
 
-void State::pool_scratchpad(xcb_window_t id)
+bool State::pool_scratchpad(xcb_window_t id)
 {
-    if (scratchpad_claim(id) || pooled(id))
-        return;
+    if (is_scratchpad(id))
+        return false;
     mutated();
     scratchpad_pool_.push_back(id);
+    return true;
 }
 
 void State::stash(xcb_window_t id)
 {
     auto const& client = require(id);
-    if (scratchpad_claim(id) || pooled(id) || client.fullscreen() || client.iconic || drag_)
+    if (client.fullscreen() || client.iconic || drag_ || !pool_scratchpad(id))
         return;
     LWM_LOG_DEBUG("Stashing window {:#x} to scratchpad pool", id);
-    pool_scratchpad(id);
     iconic(id, true);
 }
 
-// Shows a remote or hidden scratchpad here and focuses a shown inactive one.
-// Returns whether it was already summoned, active or refusing focus, which callers
-// then hide.
-template <typename Present> bool State::summon(xcb_window_t window, Present present)
+// A named slot supplies its own size. Pooled clients keep their mode and
+// floating offset within the workarea.
+void State::show_scratchpad(xcb_window_t id, ScratchpadConfig const* config)
 {
-    auto const& client = require(window);
-    if (client.monitor != focused_monitor_ || !visible(client))
-        present();
-    else if (window != active_window_ && accepts_focus(client))
-        focus(window);
+    auto const& monitor = monitors_[focused_monitor_];
+    if (config)
+    {
+        LWM_LOG_DEBUG("Showing named scratchpad '{}' window {:#x}", config->name, id);
+        floating(id, true);
+        auto area = working_area(monitor);
+        auto width = geometry_extent(static_cast<int64_t>(area.width * config->width));
+        auto height = geometry_extent(static_cast<int64_t>(area.height * config->height));
+        geometry(id, floating::place_floating(area, width, height, std::nullopt));
+    }
     else
+        LWM_LOG_DEBUG("Showing pool scratchpad window {:#x}", id);
+    auto policy = config ? RelocationGeometry::Preserve : RelocationGeometry::Translate;
+    relocate(id, focused_monitor_, monitor.current_workspace, policy).value();
+    activate(id);
+}
+
+// Only hiding advances the pool. A shown client that refuses focus hides
+// on the next toggle just like the active client.
+bool State::toggle_claim(xcb_window_t id, ScratchpadConfig const* config)
+{
+    auto const& client = require(id);
+    if (client.monitor != focused_monitor_ || !visible(client))
+        show_scratchpad(id, config);
+    else if (id != active_window_ && accepts_focus(client))
+        focus(id);
+    else
+    {
+        iconic(id, true);
         return true;
+    }
     return false;
 }
 
@@ -93,23 +107,11 @@ void State::cycle_scratchpad_pool()
 {
     if (scratchpad_pool_.empty())
         return;
-    auto window = scratchpad_pool_.back();
-    if (!summon(window, [&] { show_pooled_scratchpad(window); }))
-        return;
-    iconic(window, true);
-    if (scratchpad_pool_.size() < 2)
-        return;
-    mutated();
-    std::ranges::rotate(scratchpad_pool_, scratchpad_pool_.end() - 1);
-    show_pooled_scratchpad(scratchpad_pool_.back());
-}
-
-// Pooled clients keep their mode and floating offset within the workarea.
-void State::show_pooled_scratchpad(xcb_window_t id)
-{
-    LWM_LOG_DEBUG("Showing pool scratchpad window {:#x}", id);
-    relocate(id, focused_monitor_, monitors_[focused_monitor_].current_workspace, RelocationGeometry::Translate).value();
-    activate(id);
+    if (toggle_claim(scratchpad_pool_.back()) && scratchpad_pool_.size() > 1)
+    {
+        std::ranges::rotate(scratchpad_pool_, scratchpad_pool_.end() - 1);
+        show_scratchpad(scratchpad_pool_.back());
+    }
 }
 
 void State::scratchpad_pending(std::string_view name, bool pending)
@@ -122,13 +124,12 @@ void State::scratchpad_pending(std::string_view name, bool pending)
 
 // The first unclaimed scratchpad whose matcher accepts the client claims it; a
 // pending launch claims its window before an empty slot listed earlier.
-ScratchpadConfig const* State::match_scratchpad(Client const& client) const
+ScratchpadConfig const* State::match_scratchpad(Client const& client, bool pending_only) const
 {
     ScratchpadConfig const* empty = nullptr;
     for (auto const& [config, slot] : std::views::zip(config_.scratchpads, named_scratchpads_))
     {
-        if (slot.claimed_window() != XCB_NONE
-            || !config.match.matches(client.wm_class, client.wm_class_name, client.name))
+        if (slot.claimed_window() || (pending_only && !slot.pending_launch()) || !config.match.matches(client))
             continue;
         if (slot.pending_launch())
             return &config;
@@ -148,8 +149,7 @@ std::expected<ScratchpadConfig const*, std::string> State::toggle_scratchpad(std
     auto window = slot->claimed_window();
     if (window == XCB_NONE)
         return slot->pending_launch() ? nullptr : &config;
-    if (summon(window, [&] { show_named_scratchpad(window, config); }))
-        iconic(window, true);
+    toggle_claim(window, &config);
     return nullptr;
 }
 
@@ -164,34 +164,20 @@ void State::claim_scratchpad(xcb_window_t id, ScratchpadConfig const& config)
     release_scratchpad(id);
     slot->window = id;
     if (requested)
-        show_named_scratchpad(id, config);
+        show_scratchpad(id, &config);
     else
         iconic(id, true);
 }
 
 bool State::claim_pending_scratchpad(xcb_window_t id)
 {
-    if (scratchpad_claim(id) || pooled(id))
+    if (is_scratchpad(id))
         return false;
-    auto const* config = match_scratchpad(require(id));
-    if (!config || !named_scratchpad(config->name)->pending_launch())
+    auto const* config = match_scratchpad(require(id), true);
+    if (!config)
         return false;
     claim_scratchpad(id, *config);
     return true;
-}
-
-void State::show_named_scratchpad(xcb_window_t window, ScratchpadConfig const& config)
-{
-    LWM_LOG_DEBUG("Showing named scratchpad '{}' window {:#x}", config.name, window);
-    size_t monitor = focused_monitor();
-    size_t workspace = monitors()[monitor].current_workspace;
-    floating(window, true);
-    Geometry area = working_area(monitors()[monitor]);
-    auto width = geometry_extent(static_cast<int64_t>(area.width * config.width));
-    auto height = geometry_extent(static_cast<int64_t>(area.height * config.height));
-    geometry(window, floating::place_floating(area, width, height, std::nullopt));
-    relocate(window, monitor, workspace).value();
-    activate(window);
 }
 
 } // namespace lwm

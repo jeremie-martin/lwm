@@ -44,6 +44,7 @@ private:
     Connection& conn_;
     mutable xcb_ewmh_connection_t ewmh_; // mutable: XCB EWMH API isn't const-correct
     std::array<xcb_atom_t, 10> actions_;
+    std::array<xcb_atom_t, std::to_underlying(WindowType::Normal) + 1> type_atoms_;
     std::array<xcb_atom_t, StateAtoms::capacity()> state_atoms_{ }; ///< Indexed by WindowState
 };
 
