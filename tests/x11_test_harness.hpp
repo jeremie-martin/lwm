@@ -17,6 +17,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -33,6 +34,9 @@
 #include <xcb/xtest.h>
 
 namespace lwm::test {
+
+// The default bound for every wait on the WM.
+inline constexpr std::chrono::milliseconds kTimeout = std::chrono::seconds(2);
 
 inline std::optional<std::string> find_in_path(char const* name)
 {
@@ -55,7 +59,7 @@ inline std::optional<std::string> find_in_path(char const* name)
     return std::nullopt;
 }
 
-inline bool wait_for_condition(std::function<bool()> const& predicate, std::chrono::milliseconds timeout)
+inline bool wait_for_condition(std::function<bool()> const& predicate, std::chrono::milliseconds timeout = kTimeout)
 {
     auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline)
@@ -308,14 +312,21 @@ inline bool extension_available(X11Connection& conn, xcb_extension_t* extension_
     return extension && extension->present;
 }
 
+// XTEST input goes through the server's real grabs; a server without it skips.
+inline void require_xtest(X11Connection& conn)
+{
+    if (!extension_available(conn, &xcb_test_id))
+        SKIP("XTEST extension not available");
+}
+
 inline xcb_atom_t intern_atom(xcb_connection_t* conn, char const* name)
 {
     auto cookie = xcb_intern_atom(conn, 0, static_cast<uint16_t>(std::strlen(name)), name);
     auto reply = lwm::reply(xcb_intern_atom_reply(conn, cookie, nullptr));
-    if (!reply)
-        return XCB_NONE;
-    xcb_atom_t atom = reply->atom;
-    return atom;
+    INFO(name);
+    REQUIRE(reply);
+    REQUIRE(reply->atom != XCB_NONE);
+    return reply->atom;
 }
 
 // Missing properties and failed X requests are different outcomes. Negative
@@ -334,13 +345,6 @@ read_property32(xcb_connection_t* conn, xcb_window_t window, xcb_atom_t atom, xc
     REQUIRE(reply->bytes_after == 0);
     auto values = xproperty::words(reply, type);
     return std::vector<uint32_t>(values.begin(), values.end());
-}
-
-inline std::vector<xcb_atom_t> get_window_property_atoms(xcb_connection_t* conn, xcb_window_t window, xcb_atom_t atom)
-{
-    auto values = read_property32(conn, window, atom, XCB_ATOM_ATOM);
-    REQUIRE(values);
-    return *values;
 }
 
 inline std::vector<xcb_window_t>
@@ -362,29 +366,27 @@ inline bool has_state(X11Connection& conn, xcb_window_t window, xcb_atom_t state
     return property_has_atom(conn.get(), window, intern_atom(conn.get(), "_NET_WM_STATE"), state);
 }
 
+inline bool has_state(X11Connection& conn, xcb_window_t window, char const* state)
+{
+    return has_state(conn, window, intern_atom(conn.get(), state));
+}
+
+inline bool wait_for_state(
+    X11Connection& conn,
+    xcb_window_t window,
+    char const* state,
+    bool present = true,
+    std::chrono::milliseconds timeout = kTimeout
+)
+{
+    return wait_for_condition([&] { return has_state(conn, window, state) == present; }, timeout);
+}
+
 // Readiness probes may follow a supporting-window ID destroyed during restart.
 inline std::optional<xcb_window_t>
 get_window_property_window(xcb_connection_t* conn, xcb_window_t window, xcb_atom_t atom)
 {
     return xproperty::scalar(conn, xproperty::request(conn, window, atom, XCB_ATOM_WINDOW, 1), XCB_ATOM_WINDOW);
-}
-
-inline bool wait_for_property_window(
-    xcb_connection_t* conn,
-    xcb_window_t window,
-    xcb_atom_t atom,
-    xcb_window_t expected,
-    std::chrono::milliseconds timeout
-)
-{
-    return wait_for_condition(
-        [conn, window, atom, expected]()
-        {
-            auto value = get_window_property_window(conn, window, atom);
-            return value && *value == expected;
-        },
-        timeout
-    );
 }
 
 inline std::optional<xcb_window_t> supporting_wm_window(X11Connection& conn)
@@ -427,13 +429,48 @@ inline xcb_window_t create_window(X11Connection& conn, int16_t x, int16_t y, uin
     return window;
 }
 
-inline bool set_window_type(X11Connection& conn, xcb_window_t window, xcb_atom_t type_atom)
+// Replaces a 32-bit property of `window`; no values deletes it.
+inline void set_property(
+    X11Connection& conn,
+    xcb_window_t window,
+    char const* name,
+    xcb_atom_t type,
+    std::span<uint32_t const> values
+)
 {
-    xcb_atom_t type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE");
-    if (type == XCB_NONE)
-        return false;
-    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, window, type, XCB_ATOM_ATOM, 32, 1, &type_atom);
-    return true;
+    auto property = intern_atom(conn.get(), name);
+    if (values.empty())
+        xcb_delete_property(conn.get(), window, property);
+    else
+        xcb_change_property(
+            conn.get(),
+            XCB_PROP_MODE_REPLACE,
+            window,
+            property,
+            type,
+            32,
+            values.size(),
+            values.data()
+        );
+    xcb_flush(conn.get());
+}
+
+// Replaces an atom-list property, such as _NET_WM_STATE or WM_PROTOCOLS; no atoms deletes it.
+inline void set_atoms(X11Connection& conn, xcb_window_t window, char const* name, std::span<xcb_atom_t const> atoms)
+{
+    set_property(conn, window, name, XCB_ATOM_ATOM, atoms);
+}
+
+// This libstdc++ lacks std::span's initializer_list constructor (P2447).
+inline void
+set_atoms(X11Connection& conn, xcb_window_t window, char const* name, std::initializer_list<xcb_atom_t> atoms)
+{
+    set_atoms(conn, window, name, std::span<xcb_atom_t const>(atoms.begin(), atoms.size()));
+}
+
+inline void set_window_type(X11Connection& conn, xcb_window_t window, xcb_atom_t type)
+{
+    set_atoms(conn, window, "_NET_WM_WINDOW_TYPE", { &type, 1 });
 }
 
 inline void map_window(X11Connection& conn, xcb_window_t window)
@@ -488,7 +525,7 @@ inline bool wait_for_property_cardinal(
     xcb_window_t window,
     xcb_atom_t atom,
     uint32_t expected,
-    std::chrono::milliseconds timeout
+    std::chrono::milliseconds timeout = kTimeout
 )
 {
     return wait_for_condition(
@@ -547,7 +584,7 @@ inline bool wait_for_property_strings(
     xcb_window_t window,
     xcb_atom_t atom,
     std::vector<std::string> expected,
-    std::chrono::milliseconds timeout
+    std::chrono::milliseconds timeout = kTimeout
 )
 {
     return wait_for_condition(
@@ -600,12 +637,56 @@ inline void send_withdrawal(X11Connection& conn, xcb_window_t window)
     xcb_send_event(conn.get(), 0, conn.root(), mask, reinterpret_cast<char const*>(&withdrawal));
 }
 
-inline bool wait_for_active_window(X11Connection& conn, xcb_window_t expected, std::chrono::milliseconds timeout)
+inline std::optional<std::string> window_class(X11Connection& conn, xcb_window_t window)
+{
+    return get_window_property_string(conn.get(), window, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"));
+}
+
+// Waits for the kind LWM publishes for a managed window: tiled, floating, dock or desktop.
+inline bool wait_for_window_class(
+    X11Connection& conn,
+    xcb_window_t window,
+    std::string_view expected,
+    std::chrono::milliseconds timeout = kTimeout
+)
+{
+    return wait_for_condition([&] { return window_class(conn, window) == expected; }, timeout);
+}
+
+enum class StateAction : uint32_t
+{
+    remove,
+    add,
+    toggle,
+};
+
+// Sends a _NET_WM_STATE request for one or two named states.
+inline void request_state(
+    X11Connection& conn,
+    xcb_window_t window,
+    StateAction action,
+    char const* state,
+    char const* second = nullptr
+)
+{
+    send_client_message(
+        conn,
+        window,
+        intern_atom(conn.get(), "_NET_WM_STATE"),
+        static_cast<uint32_t>(action),
+        intern_atom(conn.get(), state),
+        second ? intern_atom(conn.get(), second) : XCB_NONE
+    );
+}
+
+inline bool
+wait_for_active_window(X11Connection& conn, xcb_window_t expected, std::chrono::milliseconds timeout = kTimeout)
 {
     xcb_atom_t active = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    if (active == XCB_NONE)
-        return false;
-    return wait_for_property_window(conn.get(), conn.root(), active, expected, timeout);
+    return wait_for_condition(
+        [&] { return get_window_property_window(conn.get(), conn.root(), active) == expected; },
+        timeout
+    );
 }
 
 // Writes WM_HINTS with the ICCCM input field and, optionally, the urgency flag.
@@ -618,17 +699,8 @@ inline void set_wm_hints(X11Connection& conn, xcb_window_t window, bool input, b
     xcb_flush(conn.get());
 }
 
-// Waits for the kind LWM publishes for a managed window: tiled, floating, dock or desktop.
-inline bool wait_for_window_class(
-    X11Connection& conn, xcb_window_t window, std::string_view expected, std::chrono::milliseconds timeout
-)
-{
-    auto atom = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
-    return wait_for_condition([&] { return get_window_property_string(conn.get(), window, atom) == expected; }, timeout);
-}
-
 // Maps a window and waits for the WM to manage and focus it.
-inline bool map_until_active(X11Connection& conn, xcb_window_t window, std::chrono::milliseconds timeout)
+inline bool map_until_active(X11Connection& conn, xcb_window_t window, std::chrono::milliseconds timeout = kTimeout)
 {
     map_window(conn, window);
     return wait_for_active_window(conn, window, timeout);
@@ -641,7 +713,8 @@ inline std::optional<xcb_window_t> get_input_focus(X11Connection& conn)
 }
 
 // Waits for the server's input focus, which decides keyboard delivery, not _NET_ACTIVE_WINDOW.
-inline bool wait_for_x_input_focus(X11Connection& conn, xcb_window_t expected, std::chrono::milliseconds timeout)
+inline bool
+wait_for_x_input_focus(X11Connection& conn, xcb_window_t expected, std::chrono::milliseconds timeout = kTimeout)
 {
     return wait_for_condition([&] { return get_input_focus(conn) == expected; }, timeout);
 }
@@ -703,7 +776,7 @@ inline bool wait_for_window_geometry(
     int16_t y,
     uint16_t width,
     uint16_t height,
-    std::chrono::milliseconds timeout = std::chrono::seconds(2)
+    std::chrono::milliseconds timeout = kTimeout
 )
 {
     lwm::Geometry expected{ .x = x, .y = y, .width = width, .height = height };
@@ -711,6 +784,41 @@ inline bool wait_for_window_geometry(
         [&conn, window, expected]() { return get_window_geometry(conn, window) == expected; },
         timeout
     );
+}
+
+// The middle of the gap between two side-by-side tiles, where a press drags the split.
+inline std::pair<int16_t, int16_t> split_point(X11Connection& conn, xcb_window_t first, xcb_window_t second)
+{
+    auto left = require_window_geometry(conn, first), right = require_window_geometry(conn, second);
+    if (left.x > right.x)
+        std::swap(left, right);
+    return {
+        static_cast<int16_t>((left.x + left.width + right.x) / 2),
+        static_cast<int16_t>(left.y + left.height / 2),
+    };
+}
+
+// Whether another client, such as the WM during a drag, holds the pointer, by
+// attempting an asynchronous grab of the root; a successful grab is kept.
+inline uint8_t grab_pointer(X11Connection& conn)
+{
+    auto reply = lwm::reply(xcb_grab_pointer_reply(
+        conn.get(),
+        xcb_grab_pointer(
+            conn.get(),
+            0,
+            conn.root(),
+            XCB_EVENT_MASK_POINTER_MOTION,
+            XCB_GRAB_MODE_ASYNC,
+            XCB_GRAB_MODE_ASYNC,
+            XCB_NONE,
+            XCB_NONE,
+            XCB_CURRENT_TIME
+        ),
+        nullptr
+    ));
+    REQUIRE(reply);
+    return reply->status;
 }
 
 inline bool is_stacked_above(X11Connection& conn, xcb_window_t upper, xcb_window_t lower)
@@ -772,22 +880,12 @@ inline void set_window_title(X11Connection& conn, xcb_window_t window, std::stri
 
 inline void set_transient_for(X11Connection& conn, xcb_window_t window, xcb_window_t parent)
 {
-    xcb_atom_t wm_transient_for = intern_atom(conn.get(), "WM_TRANSIENT_FOR");
-    if (wm_transient_for == XCB_NONE)
-        return;
-
-    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, window, wm_transient_for, XCB_ATOM_WINDOW, 32, 1, &parent);
-    xcb_flush(conn.get());
+    set_property(conn, window, "WM_TRANSIENT_FOR", XCB_ATOM_WINDOW, { &parent, 1 });
 }
 
 inline void set_window_desktop(X11Connection& conn, xcb_window_t window, uint32_t desktop)
 {
-    xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    if (net_wm_desktop == XCB_NONE)
-        return;
-
-    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, window, net_wm_desktop, XCB_ATOM_CARDINAL, 32, 1, &desktop);
-    xcb_flush(conn.get());
+    set_property(conn, window, "_NET_WM_DESKTOP", XCB_ATOM_CARDINAL, { &desktop, 1 });
 }
 
 inline std::optional<xcb_keycode_t> first_keycode_for_keysym(X11Connection& conn, xcb_keysym_t keysym)
@@ -878,6 +976,17 @@ inline void send_pointer_event(
     xcb_flush(conn.get());
 }
 
+// Removes every queued event and returns copies of those of one type, or of all with
+// type 0. A copy keeps its SendEvent bit in response_type.
+template <class Event = xcb_generic_event_t> std::vector<Event> drain_events(X11Connection& conn, uint8_t type = 0)
+{
+    std::vector<Event> events;
+    while (auto event = lwm::reply(xcb_poll_for_event(conn.get())))
+        if (type == 0 || (event->response_type & 0x7f) == type)
+            events.push_back(reinterpret_cast<Event const&>(*event));
+    return events;
+}
+
 inline std::string make_temp_dir()
 {
     std::filesystem::path base = std::filesystem::temp_directory_path() / "lwm-test-XXXXXX";
@@ -890,32 +999,38 @@ inline std::string make_temp_dir()
     return std::string(result);
 }
 
-// Sends one command as lwmctl does, from a requester window on a private
-// connection, and returns the raw reply; nullopt without a reply in time. Tests of
+// Sends one command as lwmctl does, from a new requester window on `conn`, without
+// waiting for its reply. Returns the requester, which receives _LWM_REPLY. Tests of
 // malformed requests choose another property type or format.
-inline std::optional<std::string> send_ipc_command(
-    std::string const& command,
-    std::chrono::milliseconds timeout = std::chrono::seconds(2),
-    char const* type = "UTF8_STRING",
-    uint8_t format = 8
-)
+inline xcb_window_t
+queue_ipc_request(X11Connection& conn, std::string_view command, char const* type = "UTF8_STRING", uint8_t format = 8)
 {
-    X11Connection conn;
-    if (!conn.ok())
-        return std::nullopt;
-    auto owner = wm_owner(conn);
-    if (owner == XCB_NONE)
-        return std::nullopt;
     auto request = intern_atom(conn.get(), "_LWM_COMMAND");
-    auto reply = intern_atom(conn.get(), "_LWM_REPLY");
-    auto utf8 = intern_atom(conn.get(), "UTF8_STRING");
     xcb_window_t requester = xcb_generate_id(conn.get());
     uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE;
     xcb_create_window(conn.get(), 0, requester, conn.root(), -1, -1, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &events);
     xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, requester, request, intern_atom(conn.get(), type), format,
                         command.size() / (format / 8), command.data());
-    lwm::send_message(conn.get(), owner, request, XCB_EVENT_MASK_NO_EVENT, { .data32 = { requester } });
+    lwm::send_message(conn.get(), wm_owner(conn), request, XCB_EVENT_MASK_NO_EVENT, { .data32 = { requester } });
     xcb_flush(conn.get());
+    return requester;
+}
+
+// Sends one command from a private connection and returns the raw reply; nullopt
+// without a reply in time.
+inline std::optional<std::string> send_ipc_command(
+    std::string const& command,
+    std::chrono::milliseconds timeout = kTimeout,
+    char const* type = "UTF8_STRING",
+    uint8_t format = 8
+)
+{
+    X11Connection conn;
+    if (!conn.ok() || wm_owner(conn) == XCB_NONE)
+        return std::nullopt;
+    auto reply = intern_atom(conn.get(), "_LWM_REPLY");
+    auto utf8 = intern_atom(conn.get(), "UTF8_STRING");
+    auto requester = queue_ipc_request(conn, command, type, format);
     std::optional<std::string> response;
     wait_for_condition(
         [&]
@@ -938,7 +1053,7 @@ inline std::optional<std::string> send_ipc_command(
 }
 
 // Ownership is advertised before adoption; serving IPC proves startup completion.
-inline bool wait_for_wm_ready(X11Connection& conn, std::chrono::milliseconds timeout)
+inline bool wait_for_wm_ready(X11Connection& conn, std::chrono::milliseconds timeout = kTimeout)
 {
     return wait_for_condition(
         [&]
@@ -1250,30 +1365,53 @@ private:
     std::string runtime_dir_;
 };
 
-// Only missing optional infrastructure may skip; a broken WM must fail.
+// A connection to the test display. Only missing optional infrastructure may skip.
+inline X11Connection connect_display()
+{
+    if (!X11TestEnvironment::instance().available())
+        SKIP("X11 test server not available");
+    X11Connection conn;
+    REQUIRE(conn.ok());
+    return conn;
+}
+
+// Starts a WM on the test display and waits until it serves; a broken WM fails.
+inline LwmProcess start_wm(
+    X11Connection& conn,
+    std::string config = { },
+    std::vector<std::string> args = { },
+    int stderr_fd = -1,
+    std::filesystem::path executable = find_test_executable_path("lwm"),
+    std::vector<std::pair<std::string, std::string>> env = { }
+)
+{
+    LwmProcess wm(
+        X11TestEnvironment::instance().display(),
+        std::move(config),
+        std::move(args),
+        stderr_fd,
+        std::move(executable),
+        std::move(env)
+    );
+    // The WM_S0 selection and its owner window die with a previous WM.
+    bool ready =
+        wait_for_condition([&] { return !wm.running() || wait_for_wm_ready(conn, std::chrono::milliseconds(10)); });
+    INFO(wm.diagnostics());
+    REQUIRE(wm.running());
+    REQUIRE(ready);
+    return wm;
+}
+
 struct TestEnvironment
 {
-    X11TestEnvironment& x11_env;
     X11Connection conn;
     LwmProcess wm;
 
-    static TestEnvironment create(std::string config = {})
+    static TestEnvironment create(std::string config = { })
     {
-        auto& env = X11TestEnvironment::instance();
-        if (!env.available())
-            SKIP("X11 test server not available");
-        X11Connection conn;
-        REQUIRE(conn.ok());
-        LwmProcess wm(env.display(), std::move(config));
-        // The WM_S0 selection and its owner window die with a previous WM.
-        bool ready = wait_for_condition(
-            [&] { return !wm.running() || wait_for_wm_ready(conn, std::chrono::milliseconds(10)); },
-            std::chrono::seconds(2)
-        );
-        INFO(wm.diagnostics());
-        REQUIRE(wm.running());
-        REQUIRE(ready);
-        return TestEnvironment{ env, std::move(conn), std::move(wm) };
+        auto conn = connect_display();
+        auto wm = start_wm(conn, std::move(config));
+        return TestEnvironment{ std::move(conn), std::move(wm) };
     }
 };
 

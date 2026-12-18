@@ -104,7 +104,7 @@ names = ["1", "2"]
 match = { class = "FloatingOutput" }
 apply = { floating = true, monitor = "DUMMY1" }
 )");
-    REQUIRE(env.x11_env.owns_display());
+    REQUIRE(X11TestEnvironment::instance().owns_display());
     RestoreOutputs restore;
     auto& conn = env.conn;
     auto dock = create_window(conn, 15, 25, 500, 40);
@@ -297,7 +297,7 @@ TEST_CASE(
     if (!server || std::strcmp(server, "Xorg") != 0)
         SKIP("Select the owned Xorg dummy server for multi-output coverage");
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\"]\n");
-    REQUIRE(env.x11_env.owns_display());
+    REQUIRE(X11TestEnvironment::instance().owns_display());
     RestoreOutputs restore;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--pos", "1280x0" });
@@ -457,7 +457,7 @@ TEST_CASE(
     auto previous = wm_instance(conn);
     REQUIRE(previous);
     ipc_ok("restart");
-    REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     ipc_ok("window focus " + std::to_string(b));
     ipc_ok("window float");
     auto ga = require_window_geometry(conn, a);
@@ -512,7 +512,7 @@ TEST_CASE(
     ipc_ok("layout set monocle");
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env.wm);
+    PausedRestart restart(conn, env.wm);
     if (removed)
         randr({ "--output", "DUMMY0", "--off", "--output", "DUMMY1", "--pos", "0x0" });
     else
@@ -537,7 +537,7 @@ TEST_CASE(
     map_window(conn, newcomer);
     REQUIRE(get_window_geometry(conn, newcomer));
     restart.resume();
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, std::chrono::seconds(5)));
     auto workspaces = ipc_json("workspace list");
     size_t target = removed ? 0 : 1;
     REQUIRE(workspaces["monitors"].size() == (removed ? 1 : 2));
@@ -629,7 +629,7 @@ name = "recall"
 spawn = ["/bin/true"]
 match = { class = "RecallNamed" }
 )");
-    REQUIRE(env.x11_env.owns_display());
+    REQUIRE(X11TestEnvironment::instance().owns_display());
     RestoreOutputs restore;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--pos", "1280x0" });
@@ -676,7 +676,7 @@ TEST_CASE(
     if (!server || std::strcmp(server, "Xorg") != 0)
         SKIP("Select the owned Xorg dummy server for multi-output coverage");
     auto env = TestEnvironment::create();
-    REQUIRE(env.x11_env.owns_display());
+    REQUIRE(X11TestEnvironment::instance().owns_display());
     RestoreOutputs restore;
     auto& conn = env.conn;
     auto fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");

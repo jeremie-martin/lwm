@@ -127,7 +127,7 @@ TEST_CASE("Integration: restart stays on the binary exec selected", "[integratio
         auto previous = wm_instance(connection);
         REQUIRE(previous);
         REQUIRE(run_lwmctl(wm, args));
-        REQUIRE(wait_for_wm_restart(connection, std::chrono::seconds(3), *previous));
+        REQUIRE(wait_for_wm_restart(connection, *previous, std::chrono::seconds(3)));
     };
     restart({ "exec", link.string() });
     CHECK(program() == link.string());

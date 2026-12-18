@@ -45,7 +45,7 @@ TEST_CASE(
         auto previous = wm_instance(conn);
         REQUIRE(previous);
         ipc_ok("restart");
-        REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+        REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     }
     stash(a);
     observe_title_after_events(conn, d);
@@ -142,11 +142,11 @@ TEST_CASE(
     auto& conn = env.conn;
     park_pointer(conn);
     auto w = create_window(conn, 20, 20, 200, 150);
-    REQUIRE(set_window_type(conn, w, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG")));
+    set_window_type(conn, w, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     REQUIRE(map_until_active(conn, w, timeout));
     auto saved = require_window_geometry(conn, w);
     ipc_ok("scratchpad stash");
-    REQUIRE(set_window_type(conn, w, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL")));
+    set_window_type(conn, w, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL"));
     observe_title_after_events(conn, w);
     auto classification = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
     REQUIRE(get_window_property_string(conn.get(), w, classification) == "floating");
@@ -184,7 +184,7 @@ TEST_CASE("Integration: restart preserves a floating tile's return position", "[
         auto previous = wm_instance(conn);
         REQUIRE(previous);
         ipc_ok("restart");
-        REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+        REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     }
     ipc_ok("window focus " + std::to_string(windows[1]));
     ipc_ok("window float");
@@ -239,7 +239,7 @@ TEST_CASE(
         REQUIRE(previous);
         if (iteration == 0 && std::string_view(restart_kind) == "handoff")
         {
-            PausedRestart restart(env.wm);
+            PausedRestart restart(conn, env.wm);
             destroy_window(conn, dock);
             std::erase(expected, dock);
             // A new fixture is admitted before saved clients. Both new windows
@@ -256,7 +256,7 @@ TEST_CASE(
         }
         else
             ipc_ok(std::string_view(restart_kind) == "failed-exec" ? "exec /definitely/missing/lwm" : "restart");
-        REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+        REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
         CHECK(list(list_atom) == expected);
         if (std::string_view(restart_kind) != "handoff")
             CHECK(list(stack_atom) == stacking);
@@ -328,23 +328,23 @@ TEST_CASE(
     auto geometry = require_window_geometry(conn, parent);
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env.wm);
+    PausedRestart restart(conn, env.wm);
     auto utility = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_UTILITY");
     auto dialog = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     auto normal = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL");
     auto states = intern_atom(conn.get(), "_NET_WM_STATE");
     auto skip = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_TASKBAR");
     auto kind = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
-    REQUIRE(set_window_type(conn, parent, utility));
-    REQUIRE(set_window_type(conn, pooled, utility));
+    set_window_type(conn, parent, utility);
+    set_window_type(conn, pooled, utility);
     set_transient_for(conn, parent, pooled);
     auto child = create_window(conn, 0, 0, 120, 80);
-    REQUIRE(set_window_type(conn, child, dialog));
+    set_window_type(conn, child, dialog);
     set_transient_for(conn, child, parent);
     map_window(conn, child);
     REQUIRE(get_window_geometry(conn, child)); // Complete the handoff edits on X.
     restart.resume();
-    REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     REQUIRE(wait_for_condition(
         [&] { return get_window_property_string(conn.get(), parent, kind) == "tiled"
                    && get_window_property_string(conn.get(), child, kind) == "floating"; },
@@ -362,11 +362,11 @@ TEST_CASE(
 
     // The observed type drives layer/skip defaults immediately, but saved mode
     // is private intent. Later metadata changes still drive ordinary mode defaults.
-    REQUIRE(set_window_type(conn, parent, dialog));
+    set_window_type(conn, parent, dialog);
     observe_title_after_events(conn, parent);
     CHECK(get_window_property_string(conn.get(), parent, kind) == "floating");
     xcb_delete_property(conn.get(), parent, intern_atom(conn.get(), "WM_TRANSIENT_FOR"));
-    REQUIRE(set_window_type(conn, parent, normal));
+    set_window_type(conn, parent, normal);
     observe_title_after_events(conn, parent);
     CHECK(get_window_property_string(conn.get(), parent, kind) == "tiled");
     ipc_ok("scratchpad cycle");
@@ -425,11 +425,11 @@ match = { class = "NamedOwner" }
     auto changed_type = intern_atom(conn.get(), (std::string("_NET_WM_WINDOW_TYPE_") + type).c_str());
     auto change = [&]
     {
-        for (auto window : windows) REQUIRE(set_window_type(conn, window, changed_type));
+        for (auto window : windows) set_window_type(conn, window, changed_type);
     };
     if (std::string_view(path) == "handoff")
     {
-        PausedRestart restart(env.wm);
+        PausedRestart restart(conn, env.wm);
         change();
         REQUIRE(get_window_geometry(conn, tile));
         restart.resume();
@@ -440,7 +440,7 @@ match = { class = "NamedOwner" }
         observe_title_after_events(conn, tile);
         ipc_ok(std::string_view(path) == "failed-exec" ? "exec /definitely/missing/lwm" : "restart");
     }
-    REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     auto after = ipc_json("state");
     CHECK(after["scratchpads"] == before["scratchpads"]);
     CHECK(after["workspaces"] == before["workspaces"]);
@@ -458,7 +458,7 @@ match = { class = "NamedOwner" }
 
     // Identical hints still choose fresh admission roles for a newcomer.
     auto fresh = create_window(conn, 0, 0, 80, 40);
-    REQUIRE(set_window_type(conn, fresh, changed_type));
+    set_window_type(conn, fresh, changed_type);
     map_window(conn, fresh);
     observe_title_after_events(conn, tile);
     CHECK(ipc_json("window list")["windows"].size() == windows.size());
@@ -479,7 +479,7 @@ TEST_CASE("Integration: restart preserves fixture roles across changed admission
     auto& conn = env.conn;
     park_pointer(conn);
     auto fixture = create_window(conn, 0, 0, 100, 30);
-    REQUIRE(set_window_type(conn, fixture, intern_atom(conn.get(), (std::string("_NET_WM_WINDOW_TYPE_") + role).c_str())));
+    set_window_type(conn, fixture, intern_atom(conn.get(), (std::string("_NET_WM_WINDOW_TYPE_") + role).c_str()));
     uint32_t strut[] = { 0, 0, 40, 0 };
     xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, fixture, intern_atom(conn.get(), "_NET_WM_STRUT"),
                         XCB_ATOM_CARDINAL, 32, 4, strut);
@@ -495,10 +495,10 @@ TEST_CASE("Integration: restart preserves fixture roles across changed admission
     auto geometry = require_window_geometry(conn, client);
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    auto change = [&] { REQUIRE(set_window_type(conn, fixture, intern_atom(conn.get(), (std::string("_NET_WM_WINDOW_TYPE_") + type).c_str()))); };
+    auto change = [&] { set_window_type(conn, fixture, intern_atom(conn.get(), (std::string("_NET_WM_WINDOW_TYPE_") + type).c_str())); };
     if (std::string_view(path) == "handoff")
     {
-        PausedRestart restart(env.wm);
+        PausedRestart restart(conn, env.wm);
         change();
         REQUIRE(get_window_geometry(conn, fixture));
         restart.resume();
@@ -509,7 +509,7 @@ TEST_CASE("Integration: restart preserves fixture roles across changed admission
         observe_title_after_events(conn, client);
         ipc_ok(std::string_view(path) == "failed-exec" ? "exec /definitely/missing/lwm" : "restart");
     }
-    REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     CHECK(get_window_property_string(conn.get(), fixture, kind) == expected);
     CHECK(ipc_json("window list")["windows"].size() == 1);
     CHECK(wait_for_active_window(conn, client, timeout));
@@ -592,7 +592,7 @@ TEST_CASE("Integration: floating hints agree across live admission, startup and 
     auto previous = wm_instance(conn);
     REQUIRE(previous);
     ipc_ok("restart");
-    REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     CHECK(require_window_geometry(conn, dialog) == lwm::Geometry{ x, y, 170, 110 });
     for (auto window : { dialog, peer, parent }) destroy_window(conn, window);
 }
@@ -642,7 +642,7 @@ apply = { fullscreen = true }
     auto previous = wm_instance(conn);
     REQUIRE(previous);
     ipc_ok("restart");
-    REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     CHECK(wait_for_active_window(conn, second, timeout));
     for (auto window : { first, second }) destroy_window(conn, window);
 }
@@ -683,7 +683,7 @@ apply = { floating = false }
         REQUIRE(wait_for_wm_ready(conn, timeout));
         previous = wm_instance(conn);
         REQUIRE(previous);
-        paused = std::make_unique<PausedRestart>(*wm);
+        paused = std::make_unique<PausedRestart>(conn, *wm);
     }
     // Creation order makes both descendants precede their parent in QueryTree.
     auto floating = create_window(conn, 0, 0, 180, 100);
@@ -702,7 +702,7 @@ apply = { floating = false }
     if (handoff)
     {
         paused->resume();
-        REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+        REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     }
     else
     {
@@ -773,7 +773,7 @@ TEST_CASE("Integration: cold client-list publication interleaves every managed r
                        "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_NORMAL" })
     {
         auto window = create_window(conn, 10, 10, 100, 100);
-        REQUIRE(set_window_type(conn, window, intern_atom(conn.get(), type)));
+        set_window_type(conn, window, intern_atom(conn.get(), type));
         map_window(conn, window);
         windows.push_back(window);
     }

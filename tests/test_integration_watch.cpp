@@ -8,7 +8,6 @@
 using namespace lwm::test;
 
 namespace {
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 nlohmann::json const& only_window(nlohmann::json const& state) { return state.at("windows").at("windows").at(0); }
 bool near(nlohmann::json const& value, double expected) { return std::abs(value.get<double>() - expected) < 1e-9; }
@@ -171,7 +170,7 @@ TEST_CASE("Integration: watch follows an exec restart", "[integration][watch][re
     auto previous = wm_instance(conn);
     REQUIRE(previous);
     ipc_ok("restart");
-    REQUIRE(wait_for_wm_restart(conn, kTimeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
     // The successor's state is identical, so a later change proves reattachment.
     set_window_title(conn, window, "after-restart");
     nlohmann::json state;

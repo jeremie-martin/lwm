@@ -7,7 +7,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 nlohmann::json window_entry(xcb_window_t window)
 {

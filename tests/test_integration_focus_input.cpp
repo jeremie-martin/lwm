@@ -18,7 +18,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 /// Set WM_PROTOCOLS on a window (e.g., WM_TAKE_FOCUS, WM_DELETE_WINDOW).
 void set_wm_protocols(X11Connection& conn, xcb_window_t window, std::initializer_list<xcb_atom_t> protocols)
@@ -218,7 +217,7 @@ TEST_CASE("Integration: startup and restart give a child-focusing client a valid
         auto previous = wm_instance(conn);
         REQUIRE(previous);
         ipc_ok("restart");
-        REQUIRE(wait_for_wm_restart(conn, kTimeout, *previous));
+        REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
         timestamp = receive_focus();
     }
 

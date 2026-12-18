@@ -68,9 +68,15 @@ sent on its own connection.
 `Watcher` in `tests/state_watch.hpp` runs the real `lwmctl watch` and retains partial
 lines; its first line is the state at attachment.
 
-Use `wm_instance()` and `wait_for_wm_restart()` to distinguish WM lifetimes by their
-`WM_S0` owner window. `PausedRestart` in `tests/restart_handoff.hpp` allows topology or
-window changes during handoff. Corrupt a current-format snapshot for malformed-adoption tests, with an intact
+`TestEnvironment::create()` starts a WM on a fresh connection; tests that prepare the
+display first use `connect_display()` and `start_wm()`. Every `wait_for_*` helper
+defaults to the harness's `kTimeout`.
+
+`restart_wm()` restarts and waits for the successor. Use `wm_instance()` and
+`wait_for_wm_restart()` to distinguish WM lifetimes by their `WM_S0` owner window.
+`PausedRestart` in `tests/restart_handoff.hpp` allows topology or window changes during
+handoff; `resume()` orders the test connection's requests before the successor starts
+and waits for it. Corrupt a current-format snapshot (`replace_snapshot()`) for malformed-adoption tests, with an intact
 control; an obsolete version does not test current decoding. Codec round trips
 and malformed-input tests complement actual adoption/exec tests. Tag composed
 restart tests with `[restart]` wherever they live.

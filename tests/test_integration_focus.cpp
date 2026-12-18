@@ -12,7 +12,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 void set_initial_window_state(X11Connection& conn, xcb_window_t window, std::initializer_list<xcb_atom_t> states)
 {
@@ -230,7 +229,7 @@ TEST_CASE("Integration: floating window grabs focus and yields on destroy", "[in
     REQUIRE(lwm_window_class != XCB_NONE);
 
     xcb_window_t floating = create_window(conn, 60, 60, 180, 120);
-    REQUIRE(set_window_type(conn, floating, dialog_type));
+    set_window_type(conn, floating, dialog_type);
     REQUIRE(map_until_active(conn, floating, kTimeout));
     REQUIRE(wait_for_property_strings(conn.get(), floating, lwm_window_class, { "floating" }, kTimeout));
 
@@ -510,7 +509,7 @@ TEST_CASE(
 
     // A transient may take focus above its fullscreen parent.
     xcb_window_t w2 = create_window(conn, 60, 60, 320, 180);
-    REQUIRE(set_window_type(conn, w2, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG")));
+    set_window_type(conn, w2, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     xcb_icccm_set_wm_transient_for(conn.get(), w2, w1);
     REQUIRE(map_until_active(conn, w2, kTimeout));
     REQUIRE(wait_for_x_input_focus(conn, w2, kTimeout));
@@ -569,7 +568,7 @@ TEST_CASE(
     REQUIRE(previous_wm.has_value());
     auto restart_result = run_lwmctl(wm, { "restart" });
     (void)restart_result;
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous_wm));
+    REQUIRE(wait_for_wm_restart(conn, *previous_wm, std::chrono::seconds(5)));
 
     REQUIRE(wait_for_condition([&]() { return has_state(conn, window, net_wm_state_fullscreen); }, kTimeout));
     REQUIRE(wait_for_condition(
@@ -839,7 +838,7 @@ TEST_CASE(
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 80, 80, 320, 180);
-    REQUIRE(set_window_type(conn, w2, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG")));
+    set_window_type(conn, w2, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     map_window(conn, w2);
     REQUIRE(wait_for_window_class(conn, w2, "floating", kTimeout));
     REQUIRE(wait_for_active_window(conn, w1, kTimeout));

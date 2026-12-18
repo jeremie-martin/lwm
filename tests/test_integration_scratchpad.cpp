@@ -13,7 +13,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 std::string scratchpad_match_config()
 {
@@ -175,7 +174,7 @@ TEST_CASE("Integration: floating scratchpad preserves kind and geometry across r
     auto previous = wm_instance(conn);
     REQUIRE(previous);
     REQUIRE(send_ipc_command("restart") == "ok");
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, std::chrono::seconds(5)));
     REQUIRE(wait_for_active_window(conn, sp, kTimeout));
     REQUIRE(get_window_geometry(conn, sp) == geom_before);
     auto kind = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
@@ -346,7 +345,7 @@ TEST_CASE("Integration: visible scratchpad pool window keeps cycling after resta
     REQUIRE(previous_wm.has_value());
     auto restart_result = send_ipc_command("restart");
     (void)restart_result;
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous_wm));
+    REQUIRE(wait_for_wm_restart(conn, *previous_wm, std::chrono::seconds(5)));
     REQUIRE(wait_for_active_window(conn, pooled, kTimeout));
     REQUIRE(wait_for_condition([&]() { return !is_hidden(conn, pooled); }, kTimeout));
 
@@ -387,7 +386,7 @@ TEST_CASE("Integration: hidden scratchpad stays hidden across restart", "[integr
     REQUIRE(previous_wm.has_value());
     auto restart_result = send_ipc_command("restart");
     (void)restart_result;
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous_wm));
+    REQUIRE(wait_for_wm_restart(conn, *previous_wm, std::chrono::seconds(5)));
     REQUIRE(wait_for_condition([&]() { return is_hidden(conn, sp); }, kTimeout));
     REQUIRE(wait_for_active_window(conn, tiled, kTimeout));
 
@@ -493,7 +492,7 @@ match = { class = "LaunchTest", title = "ready" }
     auto previous = wm_instance(conn);
     REQUIRE(previous);
     ipc_ok(failed_exec ? "exec /definitely/missing/lwm" : "restart");
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, std::chrono::seconds(5)));
     auto scratchpads = [&] { return ipc_json("scratchpad list"); };
     REQUIRE(scratchpads()["named"][0]["pending"] == true);
     ipc_ok("scratchpad toggle late");
@@ -554,14 +553,14 @@ size = { width = 0.8, height = 0.6 }
     ipc_ok("scratchpad toggle second");
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env.wm);
+    PausedRestart restart(conn, env.wm);
     auto window = create_window(conn, 10, 10, 240, 160);
     set_window_wm_class(conn, window, "scratchpad-instance", "ScratchpadClass");
     set_window_title(conn, window, "dropdown");
     map_window(conn, window);
     REQUIRE(get_window_geometry(conn, window)); // Server processed the map before adoption.
     restart.resume();
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, std::chrono::seconds(5)));
     auto slots = ipc_json("scratchpad list")["named"];
     REQUIRE(slots.size() == 2);
     CHECK(slots[0]["window"] == claimed);
@@ -607,7 +606,7 @@ TEST_CASE(
     auto instance = wm_instance(conn);
     REQUIRE(instance);
     ipc_ok("restart");
-    REQUIRE(wait_for_wm_restart(conn, kTimeout, *instance));
+    REQUIRE(wait_for_wm_restart(conn, *instance, kTimeout));
     for (auto index : { 0, 2, 1, 0, 2 }) cycle_to(index);
 
     // Removing the selected entry leaves the next surviving member recallable.
@@ -677,7 +676,7 @@ TEST_CASE("Integration: restart hiding comes from the accepted snapshot alone", 
     REQUIRE(is_hidden(conn, saved));
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env.wm);
+    PausedRestart restart(conn, env.wm);
     auto property = intern_atom(conn.get(), "_LWM_RESTART");
     auto utf8 = intern_atom(conn.get(), "UTF8_STRING");
     auto text = lwm::xproperty::text(conn.get(), conn.root(), property, utf8);
@@ -718,7 +717,7 @@ TEST_CASE("Integration: restart hiding comes from the accepted snapshot alone", 
     map_window(conn, newcomer);
     REQUIRE(get_window_geometry(conn, newcomer));
     restart.resume();
-    REQUIRE(wait_for_wm_restart(conn, kTimeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
     auto windows = ipc_json("window list").at("windows");
     for (auto const& window : windows) CHECK(window.at("iconic") == (accepted && window.at("id") == saved));
     CHECK(is_hidden(conn, saved) == accepted);

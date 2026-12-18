@@ -8,7 +8,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 } // namespace
 
@@ -293,7 +292,7 @@ TEST_CASE(
     // Wait for desktop property update
     REQUIRE(wait_for_property_cardinal(conn.get(), w2, net_wm_desktop, 1, kTimeout));
 
-    REQUIRE(wait_for_property_window(conn.get(), conn.root(), net_active_window, w1, kTimeout));
+    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
 
     // Switch to workspace 1 to verify w2 is there
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");

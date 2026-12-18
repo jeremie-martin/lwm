@@ -51,7 +51,11 @@ inline std::optional<std::string> wm_instance(X11Connection& conn)
     return owner != XCB_NONE && published ? std::optional{ std::to_string(owner) } : std::nullopt;
 }
 
-inline bool wait_for_wm_restart(X11Connection& conn, std::chrono::milliseconds timeout, std::string const& previous)
+inline bool wait_for_wm_restart(
+    X11Connection& conn,
+    std::string const& previous,
+    std::chrono::milliseconds timeout = std::chrono::seconds(5)
+)
 {
     return wait_for_condition(
         [&]
@@ -61,6 +65,16 @@ inline bool wait_for_wm_restart(X11Connection& conn, std::chrono::milliseconds t
         },
         timeout
     );
+}
+
+// Sends a restarting command, such as "restart" or an exec that may fail, and waits
+// until the successor, or the recovered WM, serves.
+inline void restart_wm(X11Connection& conn, std::string const& command = "restart")
+{
+    auto previous = wm_instance(conn);
+    REQUIRE(previous);
+    ipc_ok(command);
+    REQUIRE(wait_for_wm_restart(conn, *previous));
 }
 
 // Use only on a managed window whose title does not participate in rules.

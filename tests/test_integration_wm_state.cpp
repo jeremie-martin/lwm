@@ -19,7 +19,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 /// Send a _NET_WM_STATE client message. action: 0=remove, 1=add, 2=toggle
 void send_wm_state_change(

@@ -706,7 +706,7 @@ TEST_CASE(
     auto previous = wm_instance(conn);
     REQUIRE(previous);
 
-    PausedRestart restart(env.wm);
+    PausedRestart restart(conn, env.wm);
     // The predecessor has restored even its hidden clients before releasing X.
     REQUIRE_FALSE(is_hidden(conn, retained));
     REQUIRE_FALSE(is_hidden(conn, withdrawn));
@@ -733,7 +733,7 @@ TEST_CASE(
     REQUIRE(state[0] == XCB_ICCCM_WM_STATE_NORMAL);
 
     restart.resume();
-    REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     auto windows = ipc_json("window list").at("windows");
     REQUIRE(windows.size() == 1);
     CHECK(windows.at(0).at("id") == retained);
@@ -770,7 +770,7 @@ TEST_CASE(
     auto restarted = send_ipc_command("restart");
     REQUIRE(restarted);
     REQUIRE(restarted->starts_with("ok"));
-    REQUIRE(wait_for_wm_restart(conn, timeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
     REQUIRE(wait_for_active_window(conn, second, timeout));
     auto snapshot = clients();
     REQUIRE(snapshot.at("windows").size() == 2);
@@ -979,7 +979,7 @@ TEST_CASE(
     auto instance = wm_instance(conn);
     REQUIRE(instance);
     REQUIRE(send_ipc_command("restart") == "ok");
-    REQUIRE(wait_for_wm_restart(conn, timeout, *instance));
+    REQUIRE(wait_for_wm_restart(conn, *instance, timeout));
     send_client_message(conn, window, state, 0, modal, 0, 0, 0);
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL"));
     observe_title_after_events(conn, window);
@@ -1070,7 +1070,7 @@ TEST_CASE(
             auto instance = wm_instance(conn);
             REQUIRE(instance);
             REQUIRE(send_ipc_command("restart") == "ok");
-            REQUIRE(wait_for_wm_restart(conn, timeout, *instance));
+            REQUIRE(wait_for_wm_restart(conn, *instance, timeout));
         }
         else
         {
@@ -1219,7 +1219,7 @@ apply = { fullscreen = false }
             auto instance = wm_instance(conn);
             REQUIRE(instance);
             ipc_ok("restart");
-            REQUIRE(wait_for_wm_restart(conn, timeout, *instance));
+            REQUIRE(wait_for_wm_restart(conn, *instance, timeout));
         }
         ipc_ok("config reload");
     }
@@ -1280,7 +1280,7 @@ TEST_CASE(
     auto instance = wm_instance(conn);
     REQUIRE(instance);
     ipc_ok(failed_exec ? "exec /definitely/missing/lwm-restart" : "restart");
-    REQUIRE(wait_for_wm_restart(conn, timeout, *instance));
+    REQUIRE(wait_for_wm_restart(conn, *instance, timeout));
     ipc_ok("workspace switch 0");
     expect_owner(first, second);
     // New claims must outrank every restored claim, then withdrawing one must
@@ -1329,7 +1329,7 @@ apply = { floating = true, geometry = { )";
         auto instance = wm_instance(conn);
         REQUIRE(instance);
         ipc_ok("restart");
-        REQUIRE(wait_for_wm_restart(conn, timeout, *instance));
+        REQUIRE(wait_for_wm_restart(conn, *instance, timeout));
     }
     REQUIRE(wait_for_window_geometry(conn, window, center ? 518 : 100, center ? 278 : 100, 240, 160));
 

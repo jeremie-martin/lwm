@@ -21,7 +21,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 using JsonValue = nlohmann::json;
 
@@ -725,7 +724,7 @@ TEST_CASE("Integration: workspace, fullscreen, scratchpad and restart transition
         auto previous = wm_instance(conn);
         REQUIRE(previous);
         command("restart");
-        REQUIRE(wait_for_wm_restart(conn, kTimeout, *previous));
+        REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
         REQUIRE(wait_for_active_window(conn, b, kTimeout));
         REQUIRE(wait_for_condition([&] { return visible(a) && visible(b); }, kTimeout));
     }
@@ -771,7 +770,7 @@ TEST_CASE("Integration: restart consumes its handoff and rejects damaged snapsho
     REQUIRE(require_window_geometry(conn, first) == require_window_geometry(conn, second));
     auto instance = wm_instance(conn);
     REQUIRE(instance);
-    PausedRestart restart(env.wm);
+    PausedRestart restart(conn, env.wm);
     auto property = intern_atom(conn.get(), "_LWM_RESTART");
     auto utf8 = intern_atom(conn.get(), "UTF8_STRING");
     auto snapshot = lwm::xproperty::text(conn.get(), conn.root(), property, utf8);
@@ -804,7 +803,7 @@ TEST_CASE("Integration: restart consumes its handoff and rejects damaged snapsho
     );
     REQUIRE(get_window_geometry(conn, conn.root())); // Finish the edit before resuming startup.
     restart.resume();
-    REQUIRE(wait_for_wm_restart(conn, kTimeout, *instance));
+    REQUIRE(wait_for_wm_restart(conn, *instance, kTimeout));
     CHECK_FALSE(lwm::xproperty::text(conn.get(), conn.root(), property, utf8));
     auto workspaces = ipc_json("workspace list");
     CHECK(
@@ -842,7 +841,7 @@ TEST_CASE("Integration: restart places unrecorded windows on the restored worksp
     auto previous = wm_instance(conn);
     REQUIRE(previous);
     REQUIRE(send_ipc_command("restart"));
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, std::chrono::seconds(5)));
     REQUIRE(wait_for_condition(
         [&]
         {
@@ -887,7 +886,7 @@ names = ["1", "2", "3", "4"]
         auto instance = wm_instance(conn);
         REQUIRE(instance);
         REQUIRE(send_key_chord(conn, XStringToKeysym("Super_L"), XStringToKeysym("r")));
-        REQUIRE(wait_for_wm_restart(conn, kTimeout, *instance));
+        REQUIRE(wait_for_wm_restart(conn, *instance, kTimeout));
         CHECK(current() == 2);
         if (populated)
             CHECK(wait_for_active_window(conn, windows[1], kTimeout));
@@ -983,7 +982,7 @@ TEST_CASE(
     auto previous = wm_instance(conn);
     REQUIRE(previous);
     ipc_ok("restart");
-    REQUIRE(wait_for_wm_restart(conn, kTimeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
     REQUIRE(is_hidden(conn, window));
     ipc_ok("window focus " + std::to_string(window));
     CHECK_FALSE(is_hidden(conn, window));
@@ -1021,7 +1020,7 @@ TEST_CASE(
     REQUIRE(is_hidden(conn, window));
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env.wm);
+    PausedRestart restart(conn, env.wm);
     CHECK_FALSE(is_hidden(conn, window));
     CHECK(require_window_geometry(conn, window) == normal);
     auto property = intern_atom(conn.get(), "_LWM_RESTART");
@@ -1044,7 +1043,7 @@ TEST_CASE(
     );
     REQUIRE(get_window_geometry(conn, window)); // Damage reaches the server before resume.
     restart.resume();
-    REQUIRE(wait_for_wm_restart(conn, kTimeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
     REQUIRE(wait_for_active_window(conn, window, kTimeout));
     CHECK_FALSE(is_hidden(conn, window));
     CHECK(require_window_geometry(conn, window) == normal);
@@ -1097,7 +1096,7 @@ TEST_CASE("Integration: crash recovery shows clients the predecessor hid", "[int
     // fresh adoption places it back on a monitor at its own size.
     REQUIRE(is_hidden(conn, window));
     REQUIRE(wait_for_condition([&] { return wm_owner(conn) == XCB_NONE; }, kTimeout));
-    LwmProcess successor(env.x11_env.display(), config);
+    LwmProcess successor(X11TestEnvironment::instance().display(), config);
     REQUIRE(wait_for_wm_ready(conn, kTimeout));
     REQUIRE(wait_for_active_window(conn, window, kTimeout));
     CHECK_FALSE(is_hidden(conn, window));
@@ -1184,7 +1183,7 @@ TEST_CASE("Integration: window requests queued behind a restart reach the succes
     xcb_map_window(c, fresh);
     xcb_flush(c);
 
-    REQUIRE(wait_for_wm_restart(conn, kTimeout, *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
     REQUIRE(wait_for_active_window(conn, fresh, kTimeout));
     CHECK_FALSE(is_hidden(conn, fresh));
     CHECK_FALSE(is_mapped(conn, withdrawn));

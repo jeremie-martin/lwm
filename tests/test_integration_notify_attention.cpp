@@ -11,7 +11,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 bool has_wm_hints_urgency(xcb_connection_t* conn, xcb_window_t window)
 {
@@ -432,7 +431,7 @@ TEST_CASE(
     REQUIRE(previous_wm.has_value());
     auto restart_result = run_lwmctl(wm, { "restart" });
     (void)restart_result;
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous_wm));
+    REQUIRE(wait_for_wm_restart(conn, *previous_wm, std::chrono::seconds(5)));
     REQUIRE(wait_for_active_window(conn, w2, kTimeout));
     // Urgency properties outlive the old WM; first prove the new one has adopted w1.
     observe_title_after_events(conn, w1);
@@ -498,7 +497,7 @@ TEST_CASE(
 
     auto restart_result = run_lwmctl(wm, { "restart" });
     (void)restart_result;
-    REQUIRE(wait_for_wm_restart(conn, std::chrono::seconds(5), *previous));
+    REQUIRE(wait_for_wm_restart(conn, *previous, std::chrono::seconds(5)));
     // Urgency properties outlive the old WM; first prove the new one has adopted w1.
     observe_title_after_events(conn, w1);
 

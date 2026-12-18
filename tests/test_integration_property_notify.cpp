@@ -14,7 +14,6 @@ using namespace lwm::test;
 
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
 
 bool is_active_window(X11Connection& conn, xcb_window_t expected)
 {
@@ -939,11 +938,12 @@ apply = { borderless = true, sticky = false, fullscreen = false, layer = "normal
     REQUIRE(map_until_active(conn, window, kTimeout));
     auto correct_state = [&]()
     {
-        auto atoms = get_window_property_atoms(conn.get(), window, state);
+        auto atoms = read_property32(conn.get(), window, state, XCB_ATOM_ATOM);
+        REQUIRE(atoms);
         return get_window_border_width(conn, window) == 0
             && std::ranges::none_of(
                    requested,
-                   [&](auto atom) { return std::ranges::find(atoms, atom) != atoms.end(); }
+                   [&](auto atom) { return std::ranges::find(*atoms, atom) != atoms->end(); }
             );
     };
     REQUIRE(wait_for_condition(correct_state, kTimeout));
