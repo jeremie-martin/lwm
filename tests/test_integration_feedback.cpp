@@ -74,17 +74,13 @@ TEST_CASE("Integration: hiding does not provoke delayed application resize feedb
     auto hiding = GENERATE("sibling fullscreen", "workspace", "scratchpad pool");
     CAPTURE(hiding);
     auto env = TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& connection = env->conn;
+    auto& connection = env.conn;
     auto peer = create_window(connection, 20, 30, 400, 300);
-    map_window(connection, peer);
-    REQUIRE(wait_for_active_window(connection, peer, timeout));
+    REQUIRE(map_until_active(connection, peer, timeout));
     auto window = create_window(connection, 60, 70, 800, 600);
     set_window_type(connection, window, intern_atom(connection.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     ResponsiveClient application(connection, window);
-    map_window(connection, window);
-    REQUIRE(wait_for_active_window(connection, window, timeout));
+    REQUIRE(map_until_active(connection, window, timeout));
     auto original = get_window_geometry(connection, window);
     REQUIRE(original);
     application.collect();
@@ -126,14 +122,11 @@ TEST_CASE("Integration: legitimate application size feedback while hidden surviv
           "[integration][feedback][geometry][workspace]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& connection = env->conn;
+    auto& connection = env.conn;
     auto window = create_window(connection, 60, 70, 800, 600);
     set_window_type(connection, window, intern_atom(connection.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     ResponsiveClient application(connection, window);
-    map_window(connection, window);
-    REQUIRE(wait_for_active_window(connection, window, timeout));
+    REQUIRE(map_until_active(connection, window, timeout));
     auto original = get_window_geometry(connection, window);
     REQUIRE(original);
     ipc_ok("workspace switch 1");

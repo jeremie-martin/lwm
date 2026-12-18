@@ -83,40 +83,35 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create(make_config({ "dev", "web" }));
-    if (!env)
-        SKIP("Test environment not available");
 
-    REQUIRE(wait_for_desktop_names(env->conn, { "dev", "web" }));
+    REQUIRE(wait_for_desktop_names(env.conn, { "dev", "web" }));
 
-    REQUIRE(env->wm.write_config(make_config({ "code", "chat" })));
-    auto reload_ok = run_lwmctl(env->wm, { "config", "reload" });
+    REQUIRE(env.wm.write_config(make_config({ "code", "chat" })));
+    auto reload_ok = run_lwmctl(env.wm, { "config", "reload" });
     REQUIRE(reload_ok.has_value());
     REQUIRE(reload_ok->exit_code == 0);
-    REQUIRE(wait_for_desktop_names(env->conn, { "code", "chat" }));
+    REQUIRE(wait_for_desktop_names(env.conn, { "code", "chat" }));
 }
 
 TEST_CASE("Integration: config reload changes the workspace count and folds removed workspaces", "[integration][ipc][reload]")
 {
     auto env = TestEnvironment::create(make_config({ "one", "two", "three" }));
-    if (!env)
-        SKIP("Test environment not available");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     xcb_atom_t desktops = intern_atom(conn.get(), "_NET_NUMBER_OF_DESKTOPS");
     xcb_atom_t desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), desktops, 3, kTimeout));
     auto window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     REQUIRE(send_ipc_command("window to-workspace 2") == "ok");
     REQUIRE(wait_for_property_cardinal(conn.get(), window, desktop, 2, kTimeout));
 
-    REQUIRE(env->wm.write_config(make_config({ "one", "two" })));
+    REQUIRE(env.wm.write_config(make_config({ "one", "two" })));
     REQUIRE(send_ipc_command("config reload") == "ok");
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), desktops, 2, kTimeout));
     REQUIRE(wait_for_desktop_names(conn, { "one", "two" }));
     CHECK(wait_for_property_cardinal(conn.get(), window, desktop, 1, kTimeout));
 
-    REQUIRE(env->wm.write_config(make_config({ "one", "two", "three", "four" })));
+    REQUIRE(env.wm.write_config(make_config({ "one", "two", "three", "four" })));
     REQUIRE(send_ipc_command("config reload") == "ok");
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), desktops, 4, kTimeout));
     CHECK(require_property_cardinal(conn.get(), window, desktop) == 1);
@@ -130,31 +125,29 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create(make_config({ "left", "right" }));
-    if (!env)
-        SKIP("Test environment not available");
 
 
-    xcb_atom_t dialog_type = intern_atom(env->conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
+    xcb_atom_t dialog_type = intern_atom(env.conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     REQUIRE(dialog_type != XCB_NONE);
 
-    xcb_window_t floating = create_window(env->conn, 40, 40, 120, 90);
-    set_window_type(env->conn, floating, dialog_type);
-    map_window(env->conn, floating);
-    REQUIRE(wait_for_active_window(env->conn, floating, kTimeout));
+    xcb_window_t floating = create_window(env.conn, 40, 40, 120, 90);
+    set_window_type(env.conn, floating, dialog_type);
+    map_window(env.conn, floating);
+    REQUIRE(wait_for_active_window(env.conn, floating, kTimeout));
 
     std::string rules = R"(
 [[rules]]
 match = { type = "dialog" }
 apply = { geometry = { x = 300, y = 200, width = 240, height = 160 } }
 )";
-    REQUIRE(env->wm.write_config(make_config({ "left", "right" }, rules)));
+    REQUIRE(env.wm.write_config(make_config({ "left", "right" }, rules)));
 
-    auto reload_result = run_lwmctl(env->wm, { "config", "reload" });
+    auto reload_result = run_lwmctl(env.wm, { "config", "reload" });
     REQUIRE(reload_result.has_value());
     REQUIRE(reload_result->exit_code == 0);
-    REQUIRE(wait_for_window_geometry(env->conn, floating, 300, 200, 240, 160));
+    REQUIRE(wait_for_window_geometry(env.conn, floating, 300, 200, 240, 160));
 
-    destroy_window(env->conn, floating);
+    destroy_window(env.conn, floating);
 }
 
 TEST_CASE(
@@ -163,42 +156,40 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create(make_config({ "left", "right" }));
-    if (!env)
-        SKIP("Test environment not available");
 
 
-    xcb_atom_t net_current_desktop = intern_atom(env->conn.get(), "_NET_CURRENT_DESKTOP");
-    xcb_atom_t net_wm_desktop = intern_atom(env->conn.get(), "_NET_WM_DESKTOP");
+    xcb_atom_t net_current_desktop = intern_atom(env.conn.get(), "_NET_CURRENT_DESKTOP");
+    xcb_atom_t net_wm_desktop = intern_atom(env.conn.get(), "_NET_WM_DESKTOP");
     REQUIRE(net_current_desktop != XCB_NONE);
     REQUIRE(net_wm_desktop != XCB_NONE);
 
-    xcb_window_t fallback = create_window(env->conn, 10, 10, 120, 90);
-    map_window(env->conn, fallback);
-    REQUIRE(wait_for_active_window(env->conn, fallback, kTimeout));
+    xcb_window_t fallback = create_window(env.conn, 10, 10, 120, 90);
+    map_window(env.conn, fallback);
+    REQUIRE(wait_for_active_window(env.conn, fallback, kTimeout));
 
-    xcb_window_t window = create_window(env->conn, 40, 40, 120, 90);
-    set_window_title(env->conn, window, "reload-move");
-    map_window(env->conn, window);
-    REQUIRE(wait_for_active_window(env->conn, window, kTimeout));
-    REQUIRE(wait_for_property_cardinal(env->conn.get(), window, net_wm_desktop, 0, kTimeout));
+    xcb_window_t window = create_window(env.conn, 40, 40, 120, 90);
+    set_window_title(env.conn, window, "reload-move");
+    map_window(env.conn, window);
+    REQUIRE(wait_for_active_window(env.conn, window, kTimeout));
+    REQUIRE(wait_for_property_cardinal(env.conn.get(), window, net_wm_desktop, 0, kTimeout));
 
     std::string rules = R"(
 [[rules]]
 match = { title = "reload-move" }
 apply = { workspace = 1 }
 )";
-    REQUIRE(env->wm.write_config(make_config({ "left", "right" }, rules)));
+    REQUIRE(env.wm.write_config(make_config({ "left", "right" }, rules)));
 
-    auto reload_result = run_lwmctl(env->wm, { "config", "reload" });
+    auto reload_result = run_lwmctl(env.wm, { "config", "reload" });
     REQUIRE(reload_result.has_value());
     REQUIRE(reload_result->exit_code == 0);
-    REQUIRE(wait_for_property_cardinal(env->conn.get(), window, net_wm_desktop, 1, kTimeout));
-    REQUIRE(wait_for_property_cardinal(env->conn.get(), env->conn.root(), net_current_desktop, 0, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return is_hidden(env->conn, window); }, kTimeout));
-    REQUIRE(wait_for_active_window(env->conn, fallback, kTimeout));
+    REQUIRE(wait_for_property_cardinal(env.conn.get(), window, net_wm_desktop, 1, kTimeout));
+    REQUIRE(wait_for_property_cardinal(env.conn.get(), env.conn.root(), net_current_desktop, 0, kTimeout));
+    REQUIRE(wait_for_condition([&]() { return is_hidden(env.conn, window); }, kTimeout));
+    REQUIRE(wait_for_active_window(env.conn, fallback, kTimeout));
 
-    destroy_window(env->conn, window);
-    destroy_window(env->conn, fallback);
+    destroy_window(env.conn, window);
+    destroy_window(env.conn, fallback);
 }
 
 TEST_CASE(
@@ -214,38 +205,36 @@ match = { class = "ScratchpadClass", instance = "scratchpad-instance" }
 size = { width = 0.8, height = 0.6 }
 )";
     auto env = TestEnvironment::create(make_config({ "one", "two" }, scratchpad));
-    if (!env)
-        SKIP("Test environment not available");
 
 
-    xcb_window_t fallback = create_window(env->conn, 10, 10, 400, 300);
-    set_window_wm_class(env->conn, fallback, "fallback-instance", "FallbackClass");
-    map_window(env->conn, fallback);
-    REQUIRE(wait_for_active_window(env->conn, fallback, kTimeout));
+    xcb_window_t fallback = create_window(env.conn, 10, 10, 400, 300);
+    set_window_wm_class(env.conn, fallback, "fallback-instance", "FallbackClass");
+    map_window(env.conn, fallback);
+    REQUIRE(wait_for_active_window(env.conn, fallback, kTimeout));
 
     auto show_result = send_ipc_command("scratchpad toggle scratchpad");
     REQUIRE(show_result.has_value());
     REQUIRE(*show_result == "ok");
 
-    xcb_window_t scratchpad_window = create_window(env->conn, 10, 10, 240, 160);
-    set_window_wm_class(env->conn, scratchpad_window, "scratchpad-instance", "ScratchpadClass");
-    map_window(env->conn, scratchpad_window);
-    REQUIRE(wait_for_active_window(env->conn, scratchpad_window, kTimeout));
-    REQUIRE(wait_for_condition([&]() { return !is_hidden(env->conn, scratchpad_window); }, kTimeout));
+    xcb_window_t scratchpad_window = create_window(env.conn, 10, 10, 240, 160);
+    set_window_wm_class(env.conn, scratchpad_window, "scratchpad-instance", "ScratchpadClass");
+    map_window(env.conn, scratchpad_window);
+    REQUIRE(wait_for_active_window(env.conn, scratchpad_window, kTimeout));
+    REQUIRE(wait_for_condition([&]() { return !is_hidden(env.conn, scratchpad_window); }, kTimeout));
 
-    auto saved_geometry = get_window_geometry(env->conn, scratchpad_window);
+    auto saved_geometry = get_window_geometry(env.conn, scratchpad_window);
     REQUIRE(saved_geometry.has_value());
 
     auto hide_result = send_ipc_command("scratchpad toggle scratchpad");
     REQUIRE(hide_result.has_value());
     REQUIRE(*hide_result == "ok");
-    REQUIRE(wait_for_condition([&]() { return is_hidden(env->conn, scratchpad_window); }, kTimeout));
-    REQUIRE(wait_for_active_window(env->conn, fallback, kTimeout));
+    REQUIRE(wait_for_condition([&]() { return is_hidden(env.conn, scratchpad_window); }, kTimeout));
+    REQUIRE(wait_for_active_window(env.conn, fallback, kTimeout));
 
     xcb_warp_pointer(
-        env->conn.get(),
+        env.conn.get(),
         XCB_NONE,
-        env->conn.root(),
+        env.conn.root(),
         0,
         0,
         0,
@@ -253,18 +242,18 @@ size = { width = 0.8, height = 0.6 }
         static_cast<int16_t>(saved_geometry->x + saved_geometry->width / 2),
         static_cast<int16_t>(saved_geometry->y + saved_geometry->height / 2)
     );
-    xcb_flush(env->conn.get());
-    REQUIRE(wait_for_active_window(env->conn, fallback, kTimeout));
+    xcb_flush(env.conn.get());
+    REQUIRE(wait_for_active_window(env.conn, fallback, kTimeout));
 
-    REQUIRE(env->wm.write_config(make_config({ "one", "two" })));
-    auto reload_result = run_lwmctl(env->wm, { "config", "reload" });
+    REQUIRE(env.wm.write_config(make_config({ "one", "two" })));
+    auto reload_result = run_lwmctl(env.wm, { "config", "reload" });
     REQUIRE(reload_result.has_value());
     REQUIRE(reload_result->exit_code == 0);
-    REQUIRE(wait_for_condition([&]() { return !is_hidden(env->conn, scratchpad_window); }, kTimeout));
-    REQUIRE(wait_for_active_window(env->conn, fallback, kTimeout));
+    REQUIRE(wait_for_condition([&]() { return !is_hidden(env.conn, scratchpad_window); }, kTimeout));
+    REQUIRE(wait_for_active_window(env.conn, fallback, kTimeout));
 
-    destroy_window(env->conn, scratchpad_window);
-    destroy_window(env->conn, fallback);
+    destroy_window(env.conn, scratchpad_window);
+    destroy_window(env.conn, fallback);
 }
 
 TEST_CASE("Integration: a reload binding can replace itself and publish new bindings", "[integration][reload][keybind]")
@@ -276,12 +265,11 @@ names = ["before", "two"]
 "F5" = "config reload"
 "F6" = "workspace switch 1"
 )");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     REQUIRE(send_key(conn, XK_F6));
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), desktop, 1, kTimeout));
-    REQUIRE(env->wm.write_config(R"(
+    REQUIRE(env.wm.write_config(R"(
 [workspaces]
 names = ["after", "two"]
 [binds]
@@ -293,7 +281,7 @@ names = ["after", "two"]
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), desktop, 0, kTimeout));
 
     // Invalid replacement must leave both the published config and working bindings intact.
-    REQUIRE(env->wm.write_config(R"(
+    REQUIRE(env.wm.write_config(R"(
 [workspaces]
 names = ["invalid", "two"]
 [binds]
@@ -302,11 +290,11 @@ names = ["invalid", "two"]
 match = { title = "[invalid" }
 apply = { floating = true }
 )"));
-    auto result = run_lwmctl(env->wm, { "config", "reload" });
+    auto result = run_lwmctl(env.wm, { "config", "reload" });
     REQUIRE(result);
     REQUIRE(result->exit_code != 0);
     REQUIRE(wait_for_desktop_names(conn, { "after", "two" }));
-    auto switched = run_lwmctl(env->wm, { "workspace", "switch", "1" });
+    auto switched = run_lwmctl(env.wm, { "workspace", "switch", "1" });
     REQUIRE(switched);
     REQUIRE(switched->exit_code == 0);
     REQUIRE(send_key(conn, XK_F6));
@@ -334,8 +322,7 @@ match = { class = "Pending" }
         return result;
     };
     auto env = TestEnvironment::create(config(true, "Original"));
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto snapshot = [&] { return ipc_json("scratchpad list"); };
     REQUIRE(send_ipc_command("scratchpad toggle pending") == "ok");
     auto window = create_window(conn, 10, 10, 200, 150);
@@ -344,13 +331,13 @@ match = { class = "Pending" }
     REQUIRE(wait_for_condition([&] { return snapshot()["named"][1]["window"] == window; }, kTimeout));
     auto before = snapshot();
     REQUIRE(before["named"][0]["pending"] == true);
-    REQUIRE(env->wm.write_config(config(true, "[invalid")));
-    auto rejected = run_lwmctl(env->wm, { "config", "reload" });
+    REQUIRE(env.wm.write_config(config(true, "[invalid")));
+    auto rejected = run_lwmctl(env.wm, { "config", "reload" });
     REQUIRE(rejected);
     REQUIRE(rejected->exit_code != 0);
     CHECK(snapshot() == before);
 
-    REQUIRE(env->wm.write_config(config(true, "Replacement")));
+    REQUIRE(env.wm.write_config(config(true, "Replacement")));
     REQUIRE(send_ipc_command("config reload") == "ok");
     CHECK(snapshot() == before);
     REQUIRE(send_ipc_command("scratchpad toggle claimed") == "ok");
@@ -358,7 +345,7 @@ match = { class = "Pending" }
     REQUIRE(send_ipc_command("scratchpad toggle claimed") == "ok");
     auto hidden = intern_atom(conn.get(), "_NET_WM_STATE_HIDDEN");
     REQUIRE(wait_for_condition([&] { return has_state(conn, window, hidden); }, kTimeout));
-    REQUIRE(env->wm.write_config(config(false, "")));
+    REQUIRE(env.wm.write_config(config(false, "")));
     REQUIRE(send_ipc_command("config reload") == "ok");
     auto remaining = snapshot();
     REQUIRE(remaining["named"].size() == 1);
@@ -370,10 +357,8 @@ match = { class = "Pending" }
 TEST_CASE("Integration: launch bindings preserve argv and follow reload", "[integration][reload][keybind][spawn]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto literal_path = std::filesystem::path(env->wm.runtime_dir()) / "literal output";
-    auto shell_path = std::filesystem::path(env->wm.runtime_dir()) / "shell output";
+    auto literal_path = std::filesystem::path(env.wm.runtime_dir()) / "literal output";
+    auto shell_path = std::filesystem::path(env.wm.runtime_dir()) / "shell output";
     auto config = [&](std::string const& marker, std::string const& binds = "", std::string const& tail = "")
     {
         return "[binds]\n"
@@ -382,16 +367,16 @@ TEST_CASE("Integration: launch bindings preserve argv and follow reload", "[inte
                "F7 = ['sh', '-c', \"printf '%s' \\\"$(printf " + marker + ")\\\" > '" + shell_path.string() + "'\"]\n"
             + binds + tail;
     };
-    REQUIRE(env->wm.write_config(config("first")));
+    REQUIRE(env.wm.write_config(config("first")));
     REQUIRE(send_ipc_command("config reload") == "ok");
-    REQUIRE(send_key(env->conn, XK_F6));
+    REQUIRE(send_key(env.conn, XK_F6));
     REQUIRE(wait_for_condition([&] { return read_text_file(literal_path) == "<><$HOME; untouched><two words>"; }, kTimeout));
-    REQUIRE(send_key(env->conn, XK_F7));
+    REQUIRE(send_key(env.conn, XK_F7));
     REQUIRE(wait_for_condition([&] { return read_text_file(shell_path) == "first"; }, kTimeout));
 
-    REQUIRE(env->wm.write_config(config("second")));
+    REQUIRE(env.wm.write_config(config("second")));
     REQUIRE(send_ipc_command("config reload") == "ok");
-    REQUIRE(send_key(env->conn, XK_F7));
+    REQUIRE(send_key(env.conn, XK_F7));
     REQUIRE(wait_for_condition([&] { return read_text_file(shell_path) == "second"; }, kTimeout));
 
     for (auto const& [binds, tail] : std::initializer_list<std::pair<std::string, std::string>>{
@@ -402,12 +387,12 @@ TEST_CASE("Integration: launch bindings preserve argv and follow reload", "[inte
          })
     {
         CAPTURE(binds, tail);
-        REQUIRE(env->wm.write_config(config("rejected", binds, tail)));
+        REQUIRE(env.wm.write_config(config("rejected", binds, tail)));
         auto rejected = send_ipc_command("config reload");
         REQUIRE(rejected);
         REQUIRE(rejected->starts_with("error "));
         REQUIRE(std::filesystem::remove(shell_path));
-        REQUIRE(send_key(env->conn, XK_F7));
+        REQUIRE(send_key(env.conn, XK_F7));
         REQUIRE(wait_for_condition([&] { return read_text_file(shell_path) == "second"; }, kTimeout));
     }
 }
@@ -420,8 +405,7 @@ names = ["1", "2"]
 [binds]
 "F35" = "workspace switch 1"
 )");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     if (!extension_available(conn, &xcb_test_id))
         SKIP("XTEST extension not available");
     REQUIRE_FALSE(first_keycode_for_keysym(conn, XK_F35));
@@ -451,11 +435,10 @@ names = ["1", "2"]
 TEST_CASE("Integration: an invalid file at startup falls back to the default configuration", "[integration][config]")
 {
     auto env = TestEnvironment::create("[not valid\n");
-    REQUIRE(env);
-    CHECK(env->wm.running());
+    CHECK(env.wm.running());
     // Logging is asynchronous; the record arrives shortly after startup.
     CHECK(wait_for_condition(
-        [&] { return env->wm.diagnostics().find("using the default configuration") != std::string::npos; }, kTimeout
+        [&] { return env.wm.diagnostics().find("using the default configuration") != std::string::npos; }, kTimeout
     ));
     CHECK(send_ipc_command("version").value_or("").starts_with("ok "));
 }
@@ -467,8 +450,7 @@ TEST_CASE(
 {
     auto env =
         TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n[binds]\n'shift+F' = 'workspace switch 1'\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     if (!extension_available(conn, &xcb_test_id))
         SKIP("XTEST unavailable");
     auto desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
@@ -484,7 +466,7 @@ TEST_CASE(
         auto reset = send_ipc_command("workspace switch 0");
         REQUIRE(reset == "ok");
     }
-    REQUIRE(env->wm.write_config("[workspaces]\nnames = ['one', 'two']\n[binds]\n'shift+f' = 'workspace switch 1'\n"));
+    REQUIRE(env.wm.write_config("[workspaces]\nnames = ['one', 'two']\n[binds]\n'shift+f' = 'workspace switch 1'\n"));
     REQUIRE(send_ipc_command("config reload") == "ok");
     REQUIRE(send_key_chord(conn, XK_Shift_L, XK_f));
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), desktop, 1, kTimeout));
@@ -493,11 +475,10 @@ TEST_CASE(
 TEST_CASE("Integration: reload publishes bounded ratios on inactive workspaces", "[integration][config][layout]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n");
-    REQUIRE(env);
     REQUIRE(send_ipc_command("ratio set 0.2") == "ok");
     REQUIRE(send_ipc_command("workspace switch 1") == "ok");
     REQUIRE(send_ipc_command("ratio set 0.8") == "ok");
-    REQUIRE(env->wm.write_config("[workspaces]\nnames = ['one', 'two']\n[layout]\nmin_ratio = 0.4\n"));
+    REQUIRE(env.wm.write_config("[workspaces]\nnames = ['one', 'two']\n[layout]\nmin_ratio = 0.4\n"));
     REQUIRE(send_ipc_command("config reload") == "ok");
     auto reply = send_ipc_command("workspace list");
     REQUIRE(reply);

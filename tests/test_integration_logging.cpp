@@ -391,8 +391,7 @@ TEST_CASE("Integration: fullscreen diagnostics identify requests", "[integration
     LwmProcess wm(environment.display(), { }, { "--log-level", "debug" });
     REQUIRE(wait_for_wm_ready(connection, std::chrono::seconds(2)));
     auto window = create_window(connection, 20, 20, 320, 240);
-    map_window(connection, window);
-    REQUIRE(wait_for_active_window(connection, window, std::chrono::seconds(2)));
+    REQUIRE(map_until_active(connection, window, std::chrono::seconds(2)));
     auto state = intern_atom(connection.get(), "_NET_WM_STATE");
     auto fullscreen = intern_atom(connection.get(), "_NET_WM_STATE_FULLSCREEN");
     std::ostringstream id;

@@ -27,17 +27,13 @@ TEST_CASE("Integration: tile swaps skip stashed windows", "[integration][ipc][ac
     auto extra_tile = GENERATE(false, true);
     CAPTURE(layout, direction, extra_tile);
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     ipc_ok(std::string("layout set ") + layout);
 
     auto first = create_window(conn, 10, 10, 200, 150);
     auto hidden = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, first);
-    REQUIRE(wait_for_active_window(conn, first, kTimeout));
-    map_window(conn, hidden);
-    REQUIRE(wait_for_active_window(conn, hidden, kTimeout));
+    REQUIRE(map_until_active(conn, first, kTimeout));
+    REQUIRE(map_until_active(conn, hidden, kTimeout));
     ipc_ok("scratchpad stash");
     REQUIRE(wait_for_active_window(conn, first, kTimeout));
     REQUIRE(is_hidden(conn, hidden));
@@ -46,8 +42,7 @@ TEST_CASE("Integration: tile swaps skip stashed windows", "[integration][ipc][ac
     if (extra_tile)
     {
         active = create_window(conn, 10, 10, 200, 150);
-        map_window(conn, active);
-        REQUIRE(wait_for_active_window(conn, active, kTimeout));
+        REQUIRE(map_until_active(conn, active, kTimeout));
     }
     auto before = get_window_geometry(conn, first);
     REQUIRE(before);
@@ -81,15 +76,11 @@ TEST_CASE("Integration: tile swaps skip stashed windows", "[integration][ipc][ac
 TEST_CASE("Integration: IPC window actions execute the key-binding operations", "[integration][ipc][actions]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\", \"3\"]\n");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto a = create_window(conn, 10, 10, 200, 150);
     auto b = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, a);
-    REQUIRE(wait_for_active_window(conn, a, kTimeout));
-    map_window(conn, b);
-    REQUIRE(wait_for_active_window(conn, b, kTimeout));
+    REQUIRE(map_until_active(conn, a, kTimeout));
+    REQUIRE(map_until_active(conn, b, kTimeout));
     auto kind = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
 
     ipc_ok("window float");
@@ -130,12 +121,10 @@ TEST_CASE("Integration: IPC window actions execute the key-binding operations", 
 TEST_CASE("Integration: workspace commands preserve no-op success and model rejections", "[integration][ipc][actions][workspace]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     CHECK(send_ipc_command("window to-workspace 0") == "error no active window");
     auto window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     ipc_ok("workspace switch 1");
     ipc_ok("workspace switch 0");
     auto before = ipc_json("state");
@@ -152,9 +141,7 @@ TEST_CASE("Integration: workspace commands preserve no-op success and model reje
 TEST_CASE("Integration: window close reaches clients without the delete protocol", "[integration][ipc][actions]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     // The victim lives on its own connection: without WM_DELETE_WINDOW, close kills its client.
     X11Connection victim_connection;
     REQUIRE(victim_connection.ok());
@@ -173,9 +160,7 @@ TEST_CASE("Integration: closing asks first and closing again kills", "[integrati
     bool ewmh = GENERATE(false, true);
     CAPTURE(ewmh);
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     // The client advertises ping but never answers, and owns a second window.
     X11Connection victim_connection;
     REQUIRE(victim_connection.ok());
@@ -232,8 +217,6 @@ TEST_CASE("Integration: closing asks first and closing again kills", "[integrati
 TEST_CASE("Integration: IPC rejects malformed and oversized requests and stays responsive", "[integration][ipc]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
     auto padded = [](size_t size) { return "version" + std::string(size - 7, ' '); };
     CHECK(send_ipc_command(padded(4095)).value_or("").starts_with("ok "));
     CHECK(send_ipc_command(padded(4096)) == "error request too large");
@@ -246,15 +229,11 @@ TEST_CASE("Integration: IPC rejects malformed and oversized requests and stays r
 TEST_CASE("Integration: pooled tiles stay tiled and consistent while hidden", "[integration][scratchpad]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto keep = create_window(conn, 10, 10, 200, 150);
     auto pooled = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, keep);
-    REQUIRE(wait_for_active_window(conn, keep, kTimeout));
-    map_window(conn, pooled);
-    REQUIRE(wait_for_active_window(conn, pooled, kTimeout));
+    REQUIRE(map_until_active(conn, keep, kTimeout));
+    REQUIRE(map_until_active(conn, pooled, kTimeout));
 
     ipc_ok("scratchpad stash");
     REQUIRE(wait_for_active_window(conn, keep, kTimeout));

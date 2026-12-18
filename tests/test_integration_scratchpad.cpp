@@ -51,10 +51,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create(scratchpad_match_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t window = create_window(conn, 10, 10, 240, 160);
     set_window_wm_class(conn, window, "scratchpad-instance", "ScratchpadClass");
@@ -71,10 +69,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create(title_scratchpad_match_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     auto toggle_result = send_ipc_command("scratchpad toggle terminal");
     REQUIRE(toggle_result.has_value());
     REQUIRE(*toggle_result == "ok");
@@ -87,7 +83,7 @@ TEST_CASE(
 
     set_window_title(conn, window, "dropdown");
     bool shown = wait_for_window_geometry(conn, window, 128, 144, 1020, 428);
-    INFO(test_env->wm.diagnostics());
+    INFO(test_env.wm.diagnostics());
     INFO(send_ipc_command("window list").value_or("no window reply"));
     INFO(send_ipc_command("scratchpad list").value_or("no scratchpad reply"));
     REQUIRE(shown);
@@ -101,16 +97,13 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create(scratchpad_match_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     // Create a tiled window as background
     xcb_window_t tiled = create_window(conn, 10, 10, 400, 300);
     set_window_wm_class(conn, tiled, "tiled-inst", "TiledClass");
-    map_window(conn, tiled);
-    REQUIRE(wait_for_active_window(conn, tiled, kTimeout));
+    REQUIRE(map_until_active(conn, tiled, kTimeout));
 
     // Trigger scratchpad toggle → pending launch
     auto toggle_result = send_ipc_command("scratchpad toggle terminal");
@@ -125,8 +118,7 @@ TEST_CASE(
     set_window_wm_class(conn, sp, "scratchpad-instance", "ScratchpadClass");
     uint32_t app_mask = XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_PROPERTY_CHANGE;
     xcb_change_window_attributes(conn.get(), sp, XCB_CW_EVENT_MASK, &app_mask);
-    map_window(conn, sp);
-    REQUIRE(wait_for_active_window(conn, sp, kTimeout));
+    REQUIRE(map_until_active(conn, sp, kTimeout));
     auto sp_geom = get_window_geometry(conn, sp);
     REQUIRE(sp_geom.has_value());
     REQUIRE_FALSE(is_hidden(conn, sp));
@@ -157,16 +149,13 @@ TEST_CASE(
 TEST_CASE("Integration: floating scratchpad preserves kind and geometry across restart", "[integration][scratchpad][restart]")
 {
     auto test_env = TestEnvironment::create(scratchpad_match_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     // Create a tiled window so the scratchpad has something to be compared against
     xcb_window_t tiled = create_window(conn, 10, 10, 400, 300);
     set_window_wm_class(conn, tiled, "tiled-inst", "TiledClass");
-    map_window(conn, tiled);
-    REQUIRE(wait_for_active_window(conn, tiled, kTimeout));
+    REQUIRE(map_until_active(conn, tiled, kTimeout));
 
     // Launch scratchpad
     auto toggle_result = send_ipc_command("scratchpad toggle terminal");
@@ -176,8 +165,7 @@ TEST_CASE("Integration: floating scratchpad preserves kind and geometry across r
     // Create and map scratchpad window
     xcb_window_t sp = create_window(conn, 10, 10, 240, 160);
     set_window_wm_class(conn, sp, "scratchpad-instance", "ScratchpadClass");
-    map_window(conn, sp);
-    REQUIRE(wait_for_active_window(conn, sp, kTimeout));
+    REQUIRE(map_until_active(conn, sp, kTimeout));
 
     // Record the geometry the WM assigned (centered floating)
     auto geom_before = get_window_geometry(conn, sp);
@@ -200,20 +188,16 @@ TEST_CASE("Integration: floating scratchpad preserves kind and geometry across r
 TEST_CASE("Integration: scratchpad cycle keeps pooled windows in rotation", "[integration][scratchpad]")
 {
     auto test_env = TestEnvironment::create(scratchpad_match_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t first = create_window(conn, 10, 10, 300, 220);
     set_window_wm_class(conn, first, "pool-first", "PoolWindow");
-    map_window(conn, first);
-    REQUIRE(wait_for_active_window(conn, first, kTimeout));
+    REQUIRE(map_until_active(conn, first, kTimeout));
 
     xcb_window_t second = create_window(conn, 40, 40, 320, 240);
     set_window_wm_class(conn, second, "pool-second", "PoolWindow");
-    map_window(conn, second);
-    REQUIRE(wait_for_active_window(conn, second, kTimeout));
+    REQUIRE(map_until_active(conn, second, kTimeout));
 
     auto stash_second = send_ipc_command("scratchpad stash");
     REQUIRE(stash_second.has_value());
@@ -254,10 +238,8 @@ TEST_CASE("Integration: scratchpad cycle keeps pooled windows in rotation", "[in
 TEST_CASE("Integration: tiled scratchpad pool preserves prior floating geometry", "[integration][scratchpad][floating]")
 {
     auto test_env = TestEnvironment::create(scratchpad_match_config() + "[mousebinds]\n\"super+2\" = \"window float\"\n");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     if (!extension_available(conn, &xcb_test_id))
         SKIP("XTEST extension not available");
 
@@ -267,8 +249,7 @@ TEST_CASE("Integration: tiled scratchpad pool preserves prior floating geometry"
 
     xcb_window_t window = create_window(conn, 10, 10, 300, 220);
     set_window_wm_class(conn, window, "pool-prior", "PoolWindow");
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
 
     auto toggle_float_at_window_center = [&]()
     {
@@ -343,15 +324,12 @@ TEST_CASE("Integration: tiled scratchpad pool preserves prior floating geometry"
 TEST_CASE("Integration: visible scratchpad pool window keeps cycling after restart", "[integration][scratchpad][restart]")
 {
     auto test_env = TestEnvironment::create(scratchpad_match_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t pooled = create_window(conn, 10, 10, 300, 220);
     set_window_wm_class(conn, pooled, "pool-visible", "PoolWindow");
-    map_window(conn, pooled);
-    REQUIRE(wait_for_active_window(conn, pooled, kTimeout));
+    REQUIRE(map_until_active(conn, pooled, kTimeout));
 
     auto stash = send_ipc_command("scratchpad stash");
     REQUIRE(stash.has_value());
@@ -383,15 +361,12 @@ TEST_CASE("Integration: visible scratchpad pool window keeps cycling after resta
 TEST_CASE("Integration: hidden scratchpad stays hidden across restart", "[integration][scratchpad][restart]")
 {
     auto test_env = TestEnvironment::create(scratchpad_match_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t tiled = create_window(conn, 10, 10, 400, 300);
     set_window_wm_class(conn, tiled, "tiled-inst", "TiledClass");
-    map_window(conn, tiled);
-    REQUIRE(wait_for_active_window(conn, tiled, kTimeout));
+    REQUIRE(map_until_active(conn, tiled, kTimeout));
 
     auto first_toggle = send_ipc_command("scratchpad toggle terminal");
     REQUIRE(first_toggle.has_value());
@@ -399,8 +374,7 @@ TEST_CASE("Integration: hidden scratchpad stays hidden across restart", "[integr
 
     xcb_window_t sp = create_window(conn, 10, 10, 240, 160);
     set_window_wm_class(conn, sp, "scratchpad-instance", "ScratchpadClass");
-    map_window(conn, sp);
-    REQUIRE(wait_for_active_window(conn, sp, kTimeout));
+    REQUIRE(map_until_active(conn, sp, kTimeout));
     REQUIRE(wait_for_condition([&]() { return !is_hidden(conn, sp); }, kTimeout));
 
     auto second_toggle = send_ipc_command("scratchpad toggle terminal");
@@ -429,8 +403,6 @@ name = "broken"
 spawn = ["/definitely/missing/lwm-test-program"]
 match = { class = "LaunchTest" }
 )");
-    if (!env)
-        SKIP("X11 unavailable");
     for (int i = 0; i < 2; ++i)
     {
         REQUIRE(send_ipc_command("scratchpad toggle broken") == "error launch failed");
@@ -451,31 +423,29 @@ name = "late"
 spawn = ["sh", "-c", 'printf "launch\n" >> "$XDG_RUNTIME_DIR/launches"']
 match = { class = "LaunchTest" }
 )");
-    if (!env)
-        SKIP("X11 unavailable");
     REQUIRE(send_ipc_command("scratchpad toggle late") == "ok");
-    auto launches = std::filesystem::path(env->wm.runtime_dir()) / "launches";
+    auto launches = std::filesystem::path(env.wm.runtime_dir()) / "launches";
     REQUIRE(wait_for_condition([&] { return read_text_file(launches) == "launch\n"; }, kTimeout));
     REQUIRE(send_ipc_command("scratchpad toggle late") == "ok");
     // The acknowledged toggle has returned from spawning. Wait for any child
     // to finish before counting invocations, so scheduling cannot hide a duplicate.
-    auto children = std::filesystem::path("/proc") / std::to_string(env->wm.pid()) / "task"
-        / std::to_string(env->wm.pid()) / "children";
+    auto children = std::filesystem::path("/proc") / std::to_string(env.wm.pid()) / "task"
+        / std::to_string(env.wm.pid()) / "children";
     REQUIRE(std::filesystem::exists(children));
     REQUIRE(wait_for_condition([&] { return read_text_file(children).empty(); }, kTimeout));
     REQUIRE(read_text_file(launches) == "launch\n");
     auto state = send_ipc_command("scratchpad list");
     REQUIRE(state);
     CHECK(state->find("\"pending\":true") != std::string::npos);
-    auto result = run_lwmctl(env->wm, { "scratchpad", "cancel-launch", "late" });
+    auto result = run_lwmctl(env.wm, { "scratchpad", "cancel-launch", "late" });
     REQUIRE(result);
     REQUIRE(result->exit_code == 0);
     state = send_ipc_command("scratchpad list");
     REQUIRE(state);
     CHECK(state->find("\"pending\":false") != std::string::npos);
-    auto window = create_window(env->conn, 10, 10, 240, 160);
-    set_window_wm_class(env->conn, window, "launch", "LaunchTest");
-    map_window(env->conn, window);
+    auto window = create_window(env.conn, 10, 10, 240, 160);
+    set_window_wm_class(env.conn, window, "launch", "LaunchTest");
+    map_window(env.conn, window);
     REQUIRE(wait_for_condition(
         [&]
         {
@@ -485,8 +455,8 @@ match = { class = "LaunchTest" }
         kTimeout
     ));
     REQUIRE(send_ipc_command("scratchpad toggle late") == "ok");
-    REQUIRE(wait_for_condition([&] { return !is_hidden(env->conn, window); }, kTimeout));
-    destroy_window(env->conn, window);
+    REQUIRE(wait_for_condition([&] { return !is_hidden(env.conn, window); }, kTimeout));
+    destroy_window(env.conn, window);
 }
 
 TEST_CASE("Integration: spawned commands do not inherit WM descriptors", "[integration][launch]")
@@ -497,10 +467,8 @@ name = "probe"
 spawn = ["sh", "-c", 'exec 3>"$XDG_RUNTIME_DIR/child-marker"; for fd in /proc/$$/fd/*; do case "${fd##*/}" in 0|1|2) continue;; esac; readlink "$fd" >> "$XDG_RUNTIME_DIR/child-fds"; done; printf done > "$XDG_RUNTIME_DIR/child-done"']
 match = { title = "never-matches" }
 )");
-    if (!env)
-        SKIP("X11 unavailable");
     ipc_ok("scratchpad toggle probe");
-    auto runtime = std::filesystem::path(env->wm.runtime_dir());
+    auto runtime = std::filesystem::path(env.wm.runtime_dir());
     REQUIRE(wait_for_condition([&] { return std::filesystem::exists(runtime / "child-done"); }, kTimeout));
     auto descriptors = read_text_file(runtime / "child-fds");
     REQUIRE(descriptors.find("child-marker") != std::string::npos);
@@ -518,10 +486,9 @@ name = "late"
 spawn = ["sh", "-c", 'printf "launch\n" >> "$XDG_RUNTIME_DIR/launches"']
 match = { class = "LaunchTest", title = "ready" }
 )");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     ipc_ok("scratchpad toggle late");
-    auto launches = std::filesystem::path(env->wm.runtime_dir()) / "launches";
+    auto launches = std::filesystem::path(env.wm.runtime_dir()) / "launches";
     REQUIRE(wait_for_condition([&] { return read_text_file(launches) == "launch\n"; }, kTimeout));
     auto previous = wm_instance(conn);
     REQUIRE(previous);
@@ -530,8 +497,8 @@ match = { class = "LaunchTest", title = "ready" }
     auto scratchpads = [&] { return ipc_json("scratchpad list"); };
     REQUIRE(scratchpads()["named"][0]["pending"] == true);
     ipc_ok("scratchpad toggle late");
-    auto children = std::filesystem::path("/proc") / std::to_string(env->wm.pid()) / "task"
-        / std::to_string(env->wm.pid()) / "children";
+    auto children = std::filesystem::path("/proc") / std::to_string(env.wm.pid()) / "task"
+        / std::to_string(env.wm.pid()) / "children";
     REQUIRE(wait_for_condition([&] { return read_text_file(children).empty(); }, kTimeout));
     CHECK(read_text_file(launches) == "launch\n");
     auto arrival = GENERATE("map", "metadata", "cancelled");
@@ -552,14 +519,7 @@ match = { class = "LaunchTest", title = "ready" }
     map_window(conn, window);
     if (late_metadata)
     {
-        REQUIRE(wait_for_condition(
-            [&]
-            {
-                return get_window_property_string(conn.get(), window, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"))
-                    == "tiled";
-            },
-            kTimeout
-        ));
+        REQUIRE(wait_for_window_class(conn, window, "tiled", kTimeout));
         set_window_title(conn, window, "ready");
     }
     REQUIRE(wait_for_condition([&] { return scratchpads()["named"][0]["window"] == window; }, kTimeout));
@@ -585,8 +545,7 @@ match = { class = "ScratchpadClass", title = "dropdown" }
 size = { width = 0.8, height = 0.6 }
 )";
     auto env = TestEnvironment::create(config);
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto claimed = create_window(conn, 20, 20, 240, 160);
     set_window_wm_class(conn, claimed, "scratchpad-instance", "ScratchpadClass");
     set_window_title(conn, claimed, "dropdown");
@@ -595,7 +554,7 @@ size = { width = 0.8, height = 0.6 }
     ipc_ok("scratchpad toggle second");
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env->wm);
+    PausedRestart restart(env.wm);
     auto window = create_window(conn, 10, 10, 240, 160);
     set_window_wm_class(conn, window, "scratchpad-instance", "ScratchpadClass");
     set_window_title(conn, window, "dropdown");
@@ -625,15 +584,13 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create(scratchpad_match_config());
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     std::vector<xcb_window_t> windows;
     for (int i = 0; i < 3; ++i)
     {
         auto window = create_window(conn, 10, 10, 240, 160);
         windows.push_back(window);
-        map_window(conn, window);
-        REQUIRE(wait_for_active_window(conn, window, kTimeout));
+        REQUIRE(map_until_active(conn, window, kTimeout));
         if (i == 1)
             ipc_ok("window float");
         ipc_ok("scratchpad stash");
@@ -670,12 +627,10 @@ TEST_CASE(
     auto hidden_by = GENERATE("workspace", "cycle");
     CAPTURE(floating, hidden_by);
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     ipc_ok("scratchpad cycle"); // Empty pool is a no-op.
     auto window = create_window(conn, 10, 10, 240, 160);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     if (floating)
         ipc_ok("window float");
     ipc_ok("scratchpad stash");
@@ -701,8 +656,7 @@ TEST_CASE(
 
     // Losing focus does not advance or hide the current selection.
     auto other = create_window(conn, 10, 10, 200, 100);
-    map_window(conn, other);
-    REQUIRE(wait_for_active_window(conn, other, kTimeout));
+    REQUIRE(map_until_active(conn, other, kTimeout));
     ipc_ok("scratchpad cycle");
     REQUIRE(wait_for_active_window(conn, window, kTimeout));
     ipc_ok("scratchpad cycle");
@@ -716,17 +670,14 @@ TEST_CASE(
 TEST_CASE("Integration: restart hiding comes from the accepted snapshot alone", "[integration][scratchpad][restart]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto saved = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, saved);
-    REQUIRE(wait_for_active_window(conn, saved, kTimeout));
+    REQUIRE(map_until_active(conn, saved, kTimeout));
     ipc_ok("scratchpad stash");
     REQUIRE(is_hidden(conn, saved));
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env->wm);
+    PausedRestart restart(env.wm);
     auto property = intern_atom(conn.get(), "_LWM_RESTART");
     auto utf8 = intern_atom(conn.get(), "UTF8_STRING");
     auto text = lwm::xproperty::text(conn.get(), conn.root(), property, utf8);

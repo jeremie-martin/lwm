@@ -18,7 +18,6 @@ class LogCollector
 public:
     int fd = -1;
     std::string path;
-    mutable std::string text;
     explicit LogCollector(std::string socket_path)
         : path(std::move(socket_path))
     {
@@ -47,26 +46,6 @@ public:
     }
     LogCollector(LogCollector const&) = delete;
     LogCollector& operator=(LogCollector const&) = delete;
-    LogCollector(LogCollector&& other) noexcept
-        : fd(std::exchange(other.fd, -1))
-        , path(std::move(other.path))
-        , text(std::move(other.text))
-    { }
-    LogCollector& operator=(LogCollector&& other) noexcept
-    {
-        if (this != &other)
-        {
-            if (fd >= 0)
-            {
-                close(fd);
-                unlink(path.c_str());
-            }
-            fd = std::exchange(other.fd, -1);
-            path = std::move(other.path);
-            text = std::move(other.text);
-        }
-        return *this;
-    }
     std::vector<std::map<std::string, std::string>> drain() const
     {
         std::vector<std::map<std::string, std::string>> records;
@@ -101,15 +80,9 @@ public:
                     remaining.remove_prefix(size + 1);
                 }
             }
-            text += fields.at("MESSAGE") + '\n';
             records.push_back(std::move(fields));
         }
         return records;
-    }
-    std::string diagnostics() const
-    {
-        drain();
-        return text;
     }
 };
 }

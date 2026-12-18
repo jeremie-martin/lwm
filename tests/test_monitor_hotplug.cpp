@@ -2,18 +2,6 @@
 #include "state_fixture.hpp"
 #include <catch2/catch_test_macros.hpp>
 using namespace lwm;
-namespace {
-Monitor monitor(std::string name, int16_t x = 0)
-{
-    Monitor m;
-    m.name = std::move(name);
-    m.geometry.x = x;
-    m.geometry.width = 1000;
-    m.geometry.height = 800;
-    m.workspaces.resize(3);
-    return m;
-}
-}
 TEST_CASE("Monitors are numbered left to right while head indices keep the server order", "[hotplug][monitor]")
 {
     auto state = test::state();
@@ -99,7 +87,7 @@ TEST_CASE("Repeated output refresh does not duplicate membership or discard rati
 
 TEST_CASE("Monitor lookup keeps computed centers wide until containment", "[monitor][bounds]")
 {
-    std::vector<Monitor> monitors{ monitor("left", -30000), monitor("right", 30000) };
+    std::vector<Monitor> monitors{ test::monitor("left", -30000), test::monitor("right", 30000) };
     CHECK_FALSE(monitor_at(monitors, 35536, 100));
     CHECK(monitor_at(monitors, -29500, 100) == 0);
     CHECK(monitor_at(monitors, 30500, 100) == 1);

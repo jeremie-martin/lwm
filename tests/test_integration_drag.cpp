@@ -42,8 +42,7 @@ xcb_window_t floating_window(X11Connection& conn)
 {
     auto window = create_window(conn, 100, 100, 300, 200);
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, timeout));
+    REQUIRE(map_until_active(conn, window, timeout));
     return window;
 }
 }
@@ -52,16 +51,13 @@ TEST_CASE("Integration: withdrawal discards tile previews and retains applied fl
 {
     bool floating = GENERATE(false, true);
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto peer = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, peer);
-    REQUIRE(wait_for_active_window(conn, peer, timeout));
+    REQUIRE(map_until_active(conn, peer, timeout));
     auto window = create_window(conn, 10, 10, 200, 200);
     if (floating)
         set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, timeout));
+    REQUIRE(map_until_active(conn, window, timeout));
     auto normal = require_window_geometry(conn, window);
     send_pointer_event(conn, XCB_BUTTON_PRESS, 100, 100, 1, window, XCB_MOD_MASK_4);
     observe_title_after_events(conn, peer);
@@ -82,8 +78,7 @@ TEST_CASE("Integration: withdrawal discards tile previews and retains applied fl
 TEST_CASE("Integration: EWMH resize preserves the opposite edges in every direction", "[integration][drag]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = floating_window(conn);
     auto start = require_window_geometry(conn, window);
     struct Case
@@ -134,8 +129,7 @@ TEST_CASE("Integration: EWMH resize preserves the opposite edges in every direct
 TEST_CASE("Integration: pointer ownership and release belong to one drag", "[integration][drag]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = floating_window(conn);
     auto other = floating_window(conn);
     auto start = require_window_geometry(conn, window);
@@ -170,8 +164,7 @@ TEST_CASE("Integration: pointer ownership and release belong to one drag", "[int
 TEST_CASE("Integration: invalidating a dragged window releases the pointer", "[integration][drag]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto marker = floating_window(conn);
     auto window = floating_window(conn);
     send_client_message(conn, window, intern_atom(conn.get(), "_NET_WM_MOVERESIZE"), 100, 100, 8, 1);
@@ -196,8 +189,7 @@ TEST_CASE("Integration: invalidating a dragged window releases the pointer", "[i
 TEST_CASE("Integration: tiled drops translate visible slots past iconic members", "[integration][drag]")
 {
     auto env = TestEnvironment::create("[appearance]\npadding = 10\nborder_width = 1\n[mousebinds]\n\"super+1\" = \"move\"\n\"super+3\" = \"resize\"\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     std::vector<xcb_window_t> windows;
     for (int i = 0; i < 3; ++i)
     {
@@ -220,8 +212,7 @@ TEST_CASE("Integration: tiled drops translate visible slots past iconic members"
     SECTION("with a sticky guest from another workspace")
     {
         auto guest = create_window(conn, 10, 10, 200, 200);
-        map_window(conn, guest);
-        REQUIRE(wait_for_active_window(conn, guest, timeout));
+        REQUIRE(map_until_active(conn, guest, timeout));
         send_client_message(conn, guest, intern_atom(conn.get(), "_NET_WM_DESKTOP"), 1);
         send_client_message(
             conn,
@@ -250,11 +241,9 @@ TEST_CASE("Integration: tiled drops translate visible slots past iconic members"
 TEST_CASE("Integration: cancelling a tiled preview restores layout without reordering", "[integration][drag]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n[mousebinds]\n\"super+1\" = \"move\"\n\"super+3\" = \"resize\"\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, timeout));
+    REQUIRE(map_until_active(conn, window, timeout));
     auto start = require_window_geometry(conn, window);
     send_pointer_event(conn, XCB_BUTTON_PRESS, 100, 100, 1, window, XCB_MOD_MASK_4);
     observe_title_after_events(conn, window);
@@ -278,13 +267,10 @@ TEST_CASE("Integration: cancelling a tiled preview restores layout without reord
 TEST_CASE("Integration: split resize ends when its participants change", "[integration][drag]")
 {
     auto env = TestEnvironment::create("[appearance]\npadding = 10\nborder_width = 1\n[mousebinds]\n\"super+1\" = \"move\"\n\"super+3\" = \"resize\"\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto first = create_window(conn, 10, 10, 200, 200), second = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, first);
-    REQUIRE(wait_for_active_window(conn, first, timeout));
-    map_window(conn, second);
-    REQUIRE(wait_for_active_window(conn, second, timeout));
+    REQUIRE(map_until_active(conn, first, timeout));
+    REQUIRE(map_until_active(conn, second, timeout));
     auto left = require_window_geometry(conn, first), right = require_window_geometry(conn, second);
     if (left.x > right.x)
         std::swap(left, right);
@@ -307,8 +293,7 @@ TEST_CASE("Integration: real button grabs drive floating resize and tiled conver
     auto env = TestEnvironment::create(R"(
 [mousebinds]
 "3" = "resize")");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     xcb_window_t window = XCB_NONE;
     SECTION("floating") { window = floating_window(conn); }
     SECTION("maximized floating")
@@ -327,8 +312,7 @@ TEST_CASE("Integration: real button grabs drive floating resize and tiled conver
     SECTION("tiled away from a split")
     {
         window = create_window(conn, 10, 10, 200, 200);
-        map_window(conn, window);
-        REQUIRE(wait_for_active_window(conn, window, timeout));
+        REQUIRE(map_until_active(conn, window, timeout));
     }
     REQUIRE(window != XCB_NONE);
     auto start = require_window_geometry(conn, window);
@@ -355,8 +339,7 @@ TEST_CASE("Integration: real button grabs drive floating resize and tiled conver
 TEST_CASE("Integration: floating motion bursts stop at release and use its final coordinates", "[integration][drag]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = floating_window(conn);
     auto start = require_window_geometry(conn, window);
     send_client_message(conn, window, intern_atom(conn.get(), "_NET_WM_MOVERESIZE"), 100, 100, 8, 1);
@@ -379,11 +362,9 @@ TEST_CASE("Integration: floating motion bursts stop at release and use its final
 TEST_CASE("Integration: retained maximize flags do not cancel a tiled move", "[integration][drag]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, timeout));
+    REQUIRE(map_until_active(conn, window, timeout));
     send_client_message(
         conn,
         window,
@@ -411,19 +392,11 @@ TEST_CASE("Integration: retained maximize flags do not cancel a tiled move", "[i
 TEST_CASE("Integration: a desktop window under the pointer does not hide split borders", "[integration][drag]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n[appearance]\npadding = 10\nborder_width = 1\n[mousebinds]\n\"super+1\" = \"move\"\n\"super+3\" = \"resize\"\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto desktop = create_window(conn, 0, 0, 4000, 4000);
     set_window_type(conn, desktop, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DESKTOP"));
     map_window(conn, desktop);
-    REQUIRE(wait_for_condition(
-        [&]
-        {
-            return get_window_property_string(conn.get(), desktop, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"))
-                == "desktop";
-        },
-        timeout
-    ));
+    REQUIRE(wait_for_window_class(conn, desktop, "desktop", timeout));
     // Desktop windows carry no workspace, so every workspace must treat them alike.
     SECTION("first workspace") { }
     SECTION("second workspace")
@@ -431,10 +404,8 @@ TEST_CASE("Integration: a desktop window under the pointer does not hide split b
         send_client_message(conn, conn.root(), intern_atom(conn.get(), "_NET_CURRENT_DESKTOP"), 1);
     }
     auto first = create_window(conn, 10, 10, 200, 200), second = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, first);
-    REQUIRE(wait_for_active_window(conn, first, timeout));
-    map_window(conn, second);
-    REQUIRE(wait_for_active_window(conn, second, timeout));
+    REQUIRE(map_until_active(conn, first, timeout));
+    REQUIRE(map_until_active(conn, second, timeout));
     auto left = require_window_geometry(conn, first), right = require_window_geometry(conn, second);
     if (left.x > right.x)
         std::swap(left, right);
@@ -452,8 +423,7 @@ TEST_CASE("Integration: a desktop window under the pointer does not hide split b
 TEST_CASE("Integration: a click released before the pointer grab ends its drag", "[integration][drag][input]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = floating_window(conn);
     auto before = require_window_geometry(conn, window);
     // Press and release in one flush: the server handles the release before LWM's
@@ -471,13 +441,10 @@ TEST_CASE("Integration: a click released before the pointer grab ends its drag",
 TEST_CASE("Integration: a press queued behind a restart begins no drag across exec", "[integration][drag][restart]")
 {
     auto env = TestEnvironment::create("[appearance]\npadding = 10\nborder_width = 1\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto first = create_window(conn, 10, 10, 200, 200), second = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, first);
-    REQUIRE(wait_for_active_window(conn, first, timeout));
-    map_window(conn, second);
-    REQUIRE(wait_for_active_window(conn, second, timeout));
+    REQUIRE(map_until_active(conn, first, timeout));
+    REQUIRE(map_until_active(conn, second, timeout));
     auto left = require_window_geometry(conn, first), right = require_window_geometry(conn, second);
     if (left.x > right.x)
         std::swap(left, right);
@@ -497,7 +464,7 @@ TEST_CASE("Integration: a press queued behind a restart begins no drag across ex
     lwm::send_message(ipc.get(), wm_owner(ipc), request, XCB_EVENT_MASK_NO_EVENT, { .data32 = { requester } });
     send_pointer_event(ipc, XCB_BUTTON_PRESS, x, y);
     // The gate stops after exec, still holding the predecessor's connection.
-    pid_t pid = env->wm.pid();
+    pid_t pid = env.wm.pid();
     REQUIRE(wait_for_condition(
         [&]
         {

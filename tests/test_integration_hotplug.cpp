@@ -45,8 +45,7 @@ TEST_CASE("Integration: missing RandR monitor replies fall back to the root", "[
     REQUIRE(monitors.size() == 1);
     CHECK(monitors[0]["name"] == "default");
     auto window = create_window(conn, 10, 10, 80, 60);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, timeout));
+    REQUIRE(map_until_active(conn, window, timeout));
     CHECK(require_window_geometry(conn, window) == require_window_geometry(conn, conn.root()));
     destroy_window(conn, window);
 }
@@ -57,9 +56,7 @@ TEST_CASE("Integration: monitors defined with xrandr --setmonitor split one outp
     if (access("/usr/bin/xrandr", X_OK) != 0)
         SKIP("xrandr is not installed");
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto names = [] {
         std::vector<std::string> names;
         for (auto const& monitor : ipc_json("workspace list")["monitors"]) names.push_back(monitor["name"]);
@@ -68,8 +65,7 @@ TEST_CASE("Integration: monitors defined with xrandr --setmonitor split one outp
     auto initial = names();
     REQUIRE(initial.size() == 1);
     auto window = create_window(conn, 20, 20, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, timeout));
+    REQUIRE(map_until_active(conn, window, timeout));
     auto root = require_window_geometry(conn, conn.root());
     auto half = std::to_string(root.width / 2) + "/100x" + std::to_string(root.height) + "/100+";
     struct DeleteMonitors
@@ -108,10 +104,9 @@ names = ["1", "2"]
 match = { class = "FloatingOutput" }
 apply = { floating = true, monitor = "DUMMY1" }
 )");
-    REQUIRE(env);
-    REQUIRE(env->x11_env.owns_display());
+    REQUIRE(env.x11_env.owns_display());
     RestoreOutputs restore;
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto dock = create_window(conn, 15, 25, 500, 40);
     auto desktop = create_window(conn, 0, 0, 600, 400);
     set_window_type(conn, dock, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DOCK"));
@@ -134,10 +129,8 @@ apply = { floating = true, monitor = "DUMMY1" }
     };
     auto a = create_window(conn, 10, 10, 200, 150);
     auto b = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, a);
-    REQUIRE(wait_for_active_window(conn, a, timeout));
-    map_window(conn, b);
-    REQUIRE(wait_for_active_window(conn, b, timeout));
+    REQUIRE(map_until_active(conn, a, timeout));
+    REQUIRE(map_until_active(conn, b, timeout));
     ipc_ok("ratio set 0.7");
     ipc_ok("window focus " + std::to_string(a));
     auto original_width = require_window_geometry(conn, a).width;
@@ -150,7 +143,7 @@ apply = { floating = true, monitor = "DUMMY1" }
     bool two_outputs =
         wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout);
     INFO(ipc_json("workspace list").dump());
-    INFO(env->wm.diagnostics());
+    INFO(env.wm.diagnostics());
     auto outputs = run_command("/usr/bin/xrandr", { "--query" });
     INFO((outputs ? outputs->stdout_text : "xrandr failed"));
     REQUIRE(two_outputs);
@@ -236,15 +229,14 @@ warp_cursor_on_monitor_change = false
 "F9" = "window to-monitor next"
 "F10" = "window to-workspace 1"
 )");
-    REQUIRE(env);
     RestoreOutputs restore;
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
     auto two_outputs =
         wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout);
     INFO(ipc_json("workspace list").dump());
-    INFO(env->wm.diagnostics());
+    INFO(env.wm.diagnostics());
     auto outputs = run_command("/usr/bin/xrandr", { "--query" });
     INFO((outputs ? outputs->stdout_text : "xrandr failed"));
     REQUIRE(two_outputs);
@@ -254,8 +246,7 @@ warp_cursor_on_monitor_change = false
         auto window = create_window(conn, 50, 60, 250, 180);
         if (floating)
             set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-        map_window(conn, window);
-        REQUIRE(wait_for_active_window(conn, window, timeout));
+        REQUIRE(map_until_active(conn, window, timeout));
         auto location = [&]() -> nlohmann::json
         {
             auto snapshot = ipc_json("window list");
@@ -306,12 +297,11 @@ TEST_CASE(
     if (!server || std::strcmp(server, "Xorg") != 0)
         SKIP("Select the owned Xorg dummy server for multi-output coverage");
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\"]\n");
-    REQUIRE(env);
-    REQUIRE(env->x11_env.owns_display());
+    REQUIRE(env.x11_env.owns_display());
     RestoreOutputs restore;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--pos", "1280x0" });
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
     auto workarea = intern_atom(conn.get(), "_NET_WORKAREA");
     auto partial = intern_atom(conn.get(), "_NET_WM_STRUT_PARTIAL");
@@ -366,16 +356,14 @@ TEST_CASE(
     if (!server || std::strcmp(server, "Xorg") != 0)
         SKIP("Select the owned Xorg dummy server for multi-output coverage");
     auto env = TestEnvironment::create();
-    REQUIRE(env);
     RestoreOutputs restore;
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
     REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
     auto window = create_window(conn, 10, 10, 200, 150);
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, timeout));
+    REQUIRE(map_until_active(conn, window, timeout));
     auto monitor = [&]
     {
         auto snapshot = ipc_json("window list");
@@ -432,9 +420,8 @@ TEST_CASE(
     if (!server || std::strcmp(server, "Xorg") != 0)
         SKIP("Select the owned Xorg dummy server for multi-output coverage");
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    REQUIRE(env);
     RestoreOutputs restore;
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
     REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
@@ -445,10 +432,7 @@ TEST_CASE(
         auto window = create_window(conn, 20, 20, 200, 150);
         set_window_desktop(conn, window, 0);
         map_window(conn, window);
-        REQUIRE(wait_for_condition(
-            [&] { return get_window_property_string(conn.get(), window, intern_atom(conn.get(), "_LWM_WINDOW_CLASS")) == "tiled"; },
-            timeout
-        ));
+        REQUIRE(wait_for_window_class(conn, window, "tiled", timeout));
         observe_title_after_events(conn, window);
         windows.push_back(window);
     }
@@ -497,9 +481,8 @@ TEST_CASE(
     bool removed = GENERATE(false, true);
     CAPTURE(removed);
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    REQUIRE(env);
     RestoreOutputs restore;
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
     REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
@@ -508,14 +491,7 @@ TEST_CASE(
         auto window = create_window(conn, 20, 20, 200, 150);
         set_window_desktop(conn, window, desktop);
         map_window(conn, window);
-        REQUIRE(wait_for_condition(
-            [&]
-            {
-                return get_window_property_string(conn.get(), window, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"))
-                    == "tiled";
-            },
-            timeout
-        ));
+        REQUIRE(wait_for_window_class(conn, window, "tiled", timeout));
         return window;
     };
     auto a = tile(1), b = tile(1), c = tile(3), d = tile(3);
@@ -525,14 +501,7 @@ TEST_CASE(
     set_window_type(conn, floating, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     set_window_desktop(conn, floating, 1);
     map_window(conn, floating);
-    REQUIRE(wait_for_condition(
-        [&]
-        {
-            return get_window_property_string(conn.get(), floating, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"))
-                == "floating";
-        },
-        timeout
-    ));
+    REQUIRE(wait_for_window_class(conn, floating, "floating", timeout));
     auto hint = intern_atom(conn.get(), "_NET_WM_FULLSCREEN_MONITORS");
     send_client_message(conn, floating, hint, 0, 1, 0, 1);
     observe_title_after_events(conn, floating);
@@ -543,7 +512,7 @@ TEST_CASE(
     ipc_ok("layout set monocle");
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env->wm);
+    PausedRestart restart(env.wm);
     if (removed)
         randr({ "--output", "DUMMY0", "--off", "--output", "DUMMY1", "--pos", "0x0" });
     else
@@ -660,12 +629,11 @@ name = "recall"
 spawn = ["/bin/true"]
 match = { class = "RecallNamed" }
 )");
-    REQUIRE(env);
-    REQUIRE(env->x11_env.owns_display());
+    REQUIRE(env.x11_env.owns_display());
     RestoreOutputs restore;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--pos", "1280x0" });
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
     auto desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     send_client_message(conn, conn.root(), desktop, 0);
@@ -708,14 +676,12 @@ TEST_CASE(
     if (!server || std::strcmp(server, "Xorg") != 0)
         SKIP("Select the owned Xorg dummy server for multi-output coverage");
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    REQUIRE(env->x11_env.owns_display());
+    REQUIRE(env.x11_env.owns_display());
     RestoreOutputs restore;
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
     auto owner = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, owner);
-    REQUIRE(wait_for_active_window(conn, owner, timeout));
+    REQUIRE(map_until_active(conn, owner, timeout));
     send_client_message(conn, owner, intern_atom(conn.get(), "_NET_WM_STATE"), 1, fullscreen);
     REQUIRE(wait_for_condition([&] { return has_state(conn, owner, fullscreen); }, timeout));
     auto behind = create_window(conn, 80, 80, 320, 180);
@@ -741,16 +707,14 @@ TEST_CASE(
     if (!server || std::strcmp(server, "Xorg") != 0)
         SKIP("Select the owned Xorg dummy server for multi-output coverage");
     auto env = TestEnvironment::create();
-    REQUIRE(env);
     RestoreOutputs restore;
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     randr({ "--addmode", "DUMMY1", "1280x720" });
     randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0", "--primary" });
     REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
 
     auto window = create_window(conn, 20, 20, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, timeout));
+    REQUIRE(map_until_active(conn, window, timeout));
     auto net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     auto hint = intern_atom(conn.get(), "_NET_WM_FULLSCREEN_MONITORS");
     send_client_message(conn, window, net_wm_state, 1, intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN"));

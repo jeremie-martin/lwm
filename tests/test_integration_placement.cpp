@@ -27,9 +27,7 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create(config);
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     park_pointer(conn);
     std::vector<xcb_window_t> windows;
     for (int i = 0; i < 4; ++i)
@@ -93,9 +91,7 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create(config);
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     park_pointer(conn);
     std::vector<xcb_window_t> windows;
     for (int i = 0; i < 3; ++i)
@@ -143,14 +139,11 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create(config);
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     park_pointer(conn);
     auto w = create_window(conn, 20, 20, 200, 150);
     REQUIRE(set_window_type(conn, w, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG")));
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, timeout));
+    REQUIRE(map_until_active(conn, w, timeout));
     auto saved = require_window_geometry(conn, w);
     ipc_ok("scratchpad stash");
     REQUIRE(set_window_type(conn, w, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL")));
@@ -173,15 +166,13 @@ TEST_CASE("Integration: restart preserves a floating tile's return position", "[
     bool restart = GENERATE(false, true);
     CAPTURE(restart);
     auto env = TestEnvironment::create(config);
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     park_pointer(conn);
     std::vector<xcb_window_t> windows;
     for (int i = 0; i < 3; ++i)
     {
         auto window = create_window(conn, 20, 20, 200, 150);
-        map_window(conn, window);
-        REQUIRE(wait_for_active_window(conn, window, timeout));
+        REQUIRE(map_until_active(conn, window, timeout));
         windows.push_back(window);
     }
     ipc_ok("window focus " + std::to_string(windows[1]));
@@ -210,8 +201,7 @@ TEST_CASE(
     auto restart_kind = GENERATE("restart", "failed-exec", "handoff");
     CAPTURE(restart_kind);
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     park_pointer(conn);
     auto list_atom = intern_atom(conn.get(), "_NET_CLIENT_LIST");
     auto stack_atom = intern_atom(conn.get(), "_NET_CLIENT_LIST_STACKING");
@@ -249,7 +239,7 @@ TEST_CASE(
         REQUIRE(previous);
         if (iteration == 0 && std::string_view(restart_kind) == "handoff")
         {
-            PausedRestart restart(env->wm);
+            PausedRestart restart(env.wm);
             destroy_window(conn, dock);
             std::erase(expected, dock);
             // A new fixture is admitted before saved clients. Both new windows
@@ -324,16 +314,13 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     park_pointer(conn);
     auto parent = create_window(conn, 20, 20, 200, 150);
     auto pooled = create_window(conn, 40, 40, 200, 150);
     for (auto window : { parent, pooled })
     {
-        map_window(conn, window);
-        REQUIRE(wait_for_active_window(conn, window, timeout));
+        REQUIRE(map_until_active(conn, window, timeout));
     }
     ipc_ok("scratchpad stash");
     REQUIRE(wait_for_active_window(conn, parent, timeout));
@@ -341,7 +328,7 @@ TEST_CASE(
     auto geometry = require_window_geometry(conn, parent);
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env->wm);
+    PausedRestart restart(env.wm);
     auto utility = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_UTILITY");
     auto dialog = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     auto normal = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL");
@@ -404,8 +391,7 @@ name = "named"
 spawn = ["/bin/true"]
 match = { class = "NamedOwner" }
 )");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     park_pointer(conn);
     std::vector<xcb_window_t> windows;
     for (int i = 0; i < 4; ++i)
@@ -443,7 +429,7 @@ match = { class = "NamedOwner" }
     };
     if (std::string_view(path) == "handoff")
     {
-        PausedRestart restart(env->wm);
+        PausedRestart restart(env.wm);
         change();
         REQUIRE(get_window_geometry(conn, tile));
         restart.resume();
@@ -490,8 +476,7 @@ TEST_CASE("Integration: restart preserves fixture roles across changed admission
     auto path = GENERATE("restart", "failed-exec", "handoff");
     CAPTURE(role, type, path);
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     park_pointer(conn);
     auto fixture = create_window(conn, 0, 0, 100, 30);
     REQUIRE(set_window_type(conn, fixture, intern_atom(conn.get(), (std::string("_NET_WM_WINDOW_TYPE_") + role).c_str())));
@@ -503,8 +488,7 @@ TEST_CASE("Integration: restart preserves fixture roles across changed admission
     auto expected = std::string_view(role) == "DOCK" ? "dock" : "desktop";
     REQUIRE(wait_for_condition([&] { return get_window_property_string(conn.get(), fixture, kind) == expected; }, timeout));
     auto client = create_window(conn, 40, 40, 100, 80);
-    map_window(conn, client);
-    REQUIRE(wait_for_active_window(conn, client, timeout));
+    REQUIRE(map_until_active(conn, client, timeout));
     auto workarea_atom = intern_atom(conn.get(), "_NET_WORKAREA");
     auto workarea = read_property32(conn.get(), conn.root(), workarea_atom, XCB_ATOM_CARDINAL);
     REQUIRE(workarea);
@@ -514,7 +498,7 @@ TEST_CASE("Integration: restart preserves fixture roles across changed admission
     auto change = [&] { REQUIRE(set_window_type(conn, fixture, intern_atom(conn.get(), (std::string("_NET_WM_WINDOW_TYPE_") + type).c_str()))); };
     if (std::string_view(path) == "handoff")
     {
-        PausedRestart restart(env->wm);
+        PausedRestart restart(env.wm);
         change();
         REQUIRE(get_window_geometry(conn, fixture));
         restart.resume();
@@ -755,8 +739,7 @@ TEST_CASE("Integration: border reloads and partial geometry requests preserve fr
     LwmProcess wm(server.display(), config(0));
     REQUIRE(wait_for_wm_ready(conn, std::chrono::seconds(2)));
     auto window = create_window(conn, 10, 20, 3, 3);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, std::chrono::seconds(2)));
+    REQUIRE(map_until_active(conn, window, std::chrono::seconds(2)));
     auto initial = require_window_geometry(conn, window);
     REQUIRE(initial.width == 3);
     REQUIRE(initial.height == 3);
@@ -805,8 +788,7 @@ TEST_CASE("Integration: cold client-list publication interleaves every managed r
 TEST_CASE("Integration: only a viewable unmanaged parent anchors a transient", "[integration][placement][transient]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto root = require_window_geometry(conn, conn.root());
     // An unmapped leader at the root origin, which Qt names for parentless dialogs.
     xcb_window_t leader = create_window(conn, 0, 0, 1, 1);
@@ -821,8 +803,7 @@ TEST_CASE("Integration: only a viewable unmanaged parent anchors a transient", "
     {
         auto dialog = create_window(conn, 0, 0, 400, 300);
         set_transient_for(conn, dialog, parent);
-        map_window(conn, dialog);
-        REQUIRE(wait_for_active_window(conn, dialog, timeout));
+        REQUIRE(map_until_active(conn, dialog, timeout));
         auto frame = require_window_geometry(conn, dialog);
         return std::pair{ frame.x + frame.width / 2, frame.y + frame.height / 2 };
     };

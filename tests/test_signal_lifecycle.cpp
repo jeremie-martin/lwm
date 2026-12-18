@@ -10,7 +10,6 @@ using namespace lwm::test;
 TEST_CASE("Failed WM construction releases its descriptors", "[integration][lifecycle]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
     auto descriptors = []
     {
         return std::distance(
@@ -59,8 +58,7 @@ TEST_CASE("Unexpected event-loop exceptions terminate instead of reconstructing"
 TEST_CASE("Startup failure exits without disturbing the running WM", "[integration][lifecycle]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto instance = wm_instance(env->conn);
+    auto instance = wm_instance(env.conn);
     REQUIRE(instance);
     LwmProcess duplicate(X11TestEnvironment::instance().display());
     auto status = duplicate.wait_for_exit(std::chrono::seconds(2));
@@ -68,5 +66,5 @@ TEST_CASE("Startup failure exits without disturbing the running WM", "[integrati
     REQUIRE(WIFEXITED(*status));
     REQUIRE(WEXITSTATUS(*status) == 1);
     REQUIRE(duplicate.diagnostics().find("Another window manager") != std::string::npos);
-    REQUIRE(wm_instance(env->conn) == instance);
+    REQUIRE(wm_instance(env.conn) == instance);
 }

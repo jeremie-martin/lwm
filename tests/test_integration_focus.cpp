@@ -34,16 +34,6 @@ void set_initial_window_state(X11Connection& conn, xcb_window_t window, std::ini
     xcb_flush(conn.get());
 }
 
-void set_wm_hints_urgency(X11Connection& conn, xcb_window_t window)
-{
-    constexpr uint32_t XUrgencyHint = 256;
-    xcb_icccm_wm_hints_t hints = {};
-    hints.flags = XCB_ICCCM_WM_HINT_INPUT | XUrgencyHint;
-    hints.input = 1;
-    xcb_icccm_set_wm_hints(conn.get(), window, &hints);
-    xcb_flush(conn.get());
-}
-
 std::string floating_hidden_workspace_rule_config()
 {
     return R"(
@@ -61,18 +51,14 @@ apply = { floating = true, workspace = 1 }
 TEST_CASE("Integration: focus restores to previous tiled window after destroy", "[integration][focus]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     destroy_window(conn, w2);
     REQUIRE(wait_for_active_window(conn, w1, kTimeout));
@@ -83,21 +69,17 @@ TEST_CASE("Integration: focus restores to previous tiled window after destroy", 
 TEST_CASE("Integration: tiled focus change restacks active window above sibling", "[integration][focus][stacking]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, w2, w1); }, kTimeout));
 
     send_client_message(conn, w1, net_active_window, 2, XCB_CURRENT_TIME, 0, 0, 0);
@@ -112,21 +94,17 @@ TEST_CASE("Integration: tiled focus change restacks active window above sibling"
 TEST_CASE("Integration: _NET_RESTACK_WINDOW does not override managed stack policy", "[integration][focus][stacking]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_restack_window = intern_atom(conn.get(), "_NET_RESTACK_WINDOW");
     REQUIRE(net_restack_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, w2, w1); }, kTimeout));
 
     send_client_message(conn, w1, net_restack_window, 2, w2, XCB_STACK_MODE_ABOVE, 0, 0);
@@ -142,10 +120,8 @@ TEST_CASE("Integration: _NET_RESTACK_WINDOW does not override managed stack poli
 TEST_CASE("Integration: focused tiled window does not restack above floating dialog", "[integration][focus][stacking]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t dialog_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
@@ -153,13 +129,11 @@ TEST_CASE("Integration: focused tiled window does not restack above floating dia
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t tiled = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, tiled);
-    REQUIRE(wait_for_active_window(conn, tiled, kTimeout));
+    REQUIRE(map_until_active(conn, tiled, kTimeout));
 
     xcb_window_t floating = create_window(conn, 60, 60, 180, 120);
     set_window_type(conn, floating, dialog_type);
-    map_window(conn, floating);
-    REQUIRE(wait_for_active_window(conn, floating, kTimeout));
+    REQUIRE(map_until_active(conn, floating, kTimeout));
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, floating, tiled); }, kTimeout));
 
     send_client_message(conn, tiled, net_active_window, 2, XCB_CURRENT_TIME, 0, 0, 0);
@@ -181,31 +155,26 @@ TEST_CASE(
     // exists, the X server places the new window at the top of the stack by
     // default.  The WM must restack so the dialog ends up above the new tile.
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t dialog_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     REQUIRE(dialog_type != XCB_NONE);
 
     xcb_window_t parent_tile = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, parent_tile);
-    REQUIRE(wait_for_active_window(conn, parent_tile, kTimeout));
+    REQUIRE(map_until_active(conn, parent_tile, kTimeout));
 
     xcb_window_t floating = create_window(conn, 60, 60, 180, 120);
     set_window_type(conn, floating, dialog_type);
     set_transient_for(conn, floating, parent_tile);
-    map_window(conn, floating);
-    REQUIRE(wait_for_active_window(conn, floating, kTimeout));
+    REQUIRE(map_until_active(conn, floating, kTimeout));
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, floating, parent_tile); }, kTimeout));
 
     // Map a second tile.  Without global stacking, this freshly mapped X
     // window would sit at the top of the stack and obscure the floating
     // dialog.
     xcb_window_t intruder_tile = create_window(conn, 30, 30, 220, 170);
-    map_window(conn, intruder_tile);
-    REQUIRE(wait_for_active_window(conn, intruder_tile, kTimeout));
+    REQUIRE(map_until_active(conn, intruder_tile, kTimeout));
 
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, floating, intruder_tile); }, kTimeout));
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, floating, parent_tile); }, kTimeout));
@@ -221,10 +190,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t dialog_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_atom_t net_restack_window = intern_atom(conn.get(), "_NET_RESTACK_WINDOW");
@@ -232,13 +199,11 @@ TEST_CASE(
     REQUIRE(net_restack_window != XCB_NONE);
 
     xcb_window_t tiled = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, tiled);
-    REQUIRE(wait_for_active_window(conn, tiled, kTimeout));
+    REQUIRE(map_until_active(conn, tiled, kTimeout));
 
     xcb_window_t floating = create_window(conn, 60, 60, 180, 120);
     set_window_type(conn, floating, dialog_type);
-    map_window(conn, floating);
-    REQUIRE(wait_for_active_window(conn, floating, kTimeout));
+    REQUIRE(map_until_active(conn, floating, kTimeout));
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, floating, tiled); }, kTimeout));
 
     send_client_message(conn, tiled, net_restack_window, 2, floating, XCB_STACK_MODE_ABOVE, 0, 0);
@@ -253,14 +218,11 @@ TEST_CASE(
 TEST_CASE("Integration: floating window grabs focus and yields on destroy", "[integration][focus][floating]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t tiled = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, tiled);
-    REQUIRE(wait_for_active_window(conn, tiled, kTimeout));
+    REQUIRE(map_until_active(conn, tiled, kTimeout));
 
     xcb_atom_t dialog_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_atom_t lwm_window_class = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
@@ -269,8 +231,7 @@ TEST_CASE("Integration: floating window grabs focus and yields on destroy", "[in
 
     xcb_window_t floating = create_window(conn, 60, 60, 180, 120);
     REQUIRE(set_window_type(conn, floating, dialog_type));
-    map_window(conn, floating);
-    REQUIRE(wait_for_active_window(conn, floating, kTimeout));
+    REQUIRE(map_until_active(conn, floating, kTimeout));
     REQUIRE(wait_for_property_strings(conn.get(), floating, lwm_window_class, { "floating" }, kTimeout));
 
     destroy_window(conn, floating);
@@ -285,10 +246,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create(floating_hidden_workspace_rule_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -296,8 +255,7 @@ TEST_CASE(
     REQUIRE(net_wm_desktop != XCB_NONE);
 
     xcb_window_t fallback = create_window(conn, 10, 10, 220, 160);
-    map_window(conn, fallback);
-    REQUIRE(wait_for_active_window(conn, fallback, kTimeout));
+    REQUIRE(map_until_active(conn, fallback, kTimeout));
 
     xcb_window_t floating = create_window(conn, 60, 60, 220, 160);
     set_window_wm_class(conn, floating, "float-hidden", "FloatHidden");
@@ -318,10 +276,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create(floating_hidden_workspace_rule_config());
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -329,8 +285,7 @@ TEST_CASE(
     REQUIRE(net_wm_desktop != XCB_NONE);
 
     xcb_window_t fallback = create_window(conn, 10, 10, 220, 160);
-    map_window(conn, fallback);
-    REQUIRE(wait_for_active_window(conn, fallback, kTimeout));
+    REQUIRE(map_until_active(conn, fallback, kTimeout));
 
     xcb_window_t floating = create_window(conn, 60, 60, 220, 160);
     set_window_wm_class(conn, floating, "float-hidden", "FloatHidden");
@@ -374,15 +329,12 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
     uint32_t const structure = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
     xcb_change_window_attributes(conn.get(), window, XCB_CW_EVENT_MASK, &structure);
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     auto shown = require_window_geometry(conn, window);
     ipc_ok("workspace switch 1");
     REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }, kTimeout));
@@ -426,10 +378,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t dialog_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
@@ -439,12 +389,11 @@ TEST_CASE(
     REQUIRE(demands_attention != XCB_NONE);
 
     xcb_window_t tiled = create_window(conn, 10, 10, 220, 160);
-    map_window(conn, tiled);
-    REQUIRE(wait_for_active_window(conn, tiled, kTimeout));
+    REQUIRE(map_until_active(conn, tiled, kTimeout));
 
     xcb_window_t floating = create_window(conn, 60, 60, 220, 160);
     set_window_type(conn, floating, dialog_type);
-    set_wm_hints_urgency(conn, floating);
+    set_wm_hints(conn, floating, true, true);
     map_window(conn, floating);
 
     REQUIRE(wait_for_active_window(conn, floating, kTimeout));
@@ -462,10 +411,8 @@ TEST_CASE("Integration: a mouse command acts on the clicked window, never anothe
     bool focusable = GENERATE(true, false);
     CAPTURE(focusable);
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     if (!extension_available(conn, &xcb_test_id))
         SKIP("XTEST extension not available");
@@ -482,8 +429,7 @@ TEST_CASE("Integration: a mouse command acts on the clicked window, never anothe
     map_window(conn, clicked);
     REQUIRE(wait_for_condition([&] { return get_window_property_string(conn.get(), clicked, kind) == "tiled"; }, kTimeout));
     xcb_window_t other = create_window(conn, 10, 10, 320, 220);
-    map_window(conn, other);
-    REQUIRE(wait_for_active_window(conn, other, kTimeout));
+    REQUIRE(map_until_active(conn, other, kTimeout));
 
     // The default Super+Button2 binding is the command "window float".
     auto geometry = require_window_geometry(conn, clicked);
@@ -515,15 +461,12 @@ TEST_CASE("Integration: a mouse command over no window acts on no window", "[int
 "super+2" = "window float"
 "super+3" = "workspace next"
 )");
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     if (!extension_available(conn, &xcb_test_id))
         SKIP("XTEST extension not available");
     auto kind = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
     xcb_window_t window = create_window(conn, 10, 10, 320, 220);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     // The padding at the monitor's corner is bare root.
     REQUIRE(send_mouse_chord(conn, XStringToKeysym("Super_L"), XCB_BUTTON_INDEX_2, 2, 2));
     observe_title_after_events(conn, window);
@@ -542,10 +485,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
@@ -555,8 +496,7 @@ TEST_CASE(
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     // Add fullscreen state.
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
@@ -572,8 +512,7 @@ TEST_CASE(
     xcb_window_t w2 = create_window(conn, 60, 60, 320, 180);
     REQUIRE(set_window_type(conn, w2, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG")));
     xcb_icccm_set_wm_transient_for(conn.get(), w2, w1);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
     REQUIRE(wait_for_x_input_focus(conn, w2, kTimeout));
     REQUIRE(border_width_is_zero());
     send_client_message(conn, w1, net_active_window, 2, XCB_CURRENT_TIME, 0, 0, 0);
@@ -592,11 +531,9 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
@@ -607,8 +544,7 @@ TEST_CASE(
 
     xcb_window_t window = create_window(conn, 10, 10, 320, 220);
     set_window_type(conn, window, dialog_type);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     auto floating_geometry = get_window_geometry(conn, window);
     REQUIRE(floating_geometry.has_value());
     REQUIRE(floating_geometry->width < conn.screen()->width_in_pixels);
@@ -656,10 +592,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
@@ -669,8 +603,7 @@ TEST_CASE(
     REQUIRE(net_wm_state_below != XCB_NONE);
 
     xcb_window_t window = create_window(conn, 10, 10, 360, 240);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
 
     send_client_message(conn, window, net_wm_state, 1, net_wm_state_below, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, window, net_wm_state_below); }, kTimeout));
@@ -691,17 +624,14 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
     REQUIRE(net_wm_state_fullscreen != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     send_client_message(conn, w1, intern_atom(conn.get(), "_NET_WM_STATE"), 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
@@ -725,10 +655,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
@@ -740,8 +668,7 @@ TEST_CASE(
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
 
@@ -764,10 +691,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -783,8 +708,7 @@ TEST_CASE(
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t owner = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, owner);
-    REQUIRE(wait_for_active_window(conn, owner, kTimeout));
+    REQUIRE(map_until_active(conn, owner, kTimeout));
 
     send_client_message(conn, owner, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     send_client_message(conn, owner, net_wm_state, 1, net_wm_state_sticky, 0, 0, 0);
@@ -811,10 +735,8 @@ TEST_CASE(
 TEST_CASE("Integration: lwmctl focus reports redirected focus as failure", "[integration][focus][fullscreen][ipc]")
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -828,8 +750,7 @@ TEST_CASE("Integration: lwmctl focus reports redirected focus as failure", "[int
     REQUIRE(net_wm_state_sticky != XCB_NONE);
 
     xcb_window_t owner = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, owner);
-    REQUIRE(wait_for_active_window(conn, owner, kTimeout));
+    REQUIRE(map_until_active(conn, owner, kTimeout));
 
     send_client_message(conn, owner, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     send_client_message(conn, owner, net_wm_state, 1, net_wm_state_sticky, 0, 0, 0);
@@ -844,7 +765,7 @@ TEST_CASE("Integration: lwmctl focus reports redirected focus as failure", "[int
     REQUIRE(wait_for_property_cardinal(conn.get(), target, net_wm_desktop, 1, kTimeout));
     REQUIRE(wait_for_active_window(conn, owner, kTimeout));
 
-    auto result = run_lwmctl(test_env->wm, { "window", "focus", std::to_string(target) });
+    auto result = run_lwmctl(test_env.wm, { "window", "focus", std::to_string(target) });
     REQUIRE(result);
 
     REQUIRE(result->exit_code != 0);
@@ -862,10 +783,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -879,8 +798,7 @@ TEST_CASE(
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
 
@@ -907,10 +825,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
@@ -918,22 +834,14 @@ TEST_CASE(
     REQUIRE(net_wm_state_fullscreen != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 80, 80, 320, 180);
     REQUIRE(set_window_type(conn, w2, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG")));
     map_window(conn, w2);
-    REQUIRE(wait_for_condition(
-        [&]
-        {
-            return get_window_property_string(conn.get(), w2, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"))
-                == "floating";
-        },
-        kTimeout
-    ));
+    REQUIRE(wait_for_window_class(conn, w2, "floating", kTimeout));
     REQUIRE(wait_for_active_window(conn, w1, kTimeout));
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, w1, w2); }, kTimeout));
 
@@ -951,10 +859,8 @@ TEST_CASE(
 TEST_CASE("Integration: sticky window on another workspace can take focus when mapped", "[integration][focus][sticky]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
@@ -966,12 +872,10 @@ TEST_CASE("Integration: sticky window on another workspace can take focus when m
     REQUIRE(net_wm_state_sticky != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 220, 160);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t sticky = create_window(conn, 40, 40, 220, 160);
-    map_window(conn, sticky);
-    REQUIRE(wait_for_active_window(conn, sticky, kTimeout));
+    REQUIRE(map_until_active(conn, sticky, kTimeout));
 
     send_client_message(conn, sticky, net_wm_desktop, 1);
     REQUIRE(wait_for_property_cardinal(conn.get(), sticky, net_wm_desktop, 1, kTimeout));
@@ -992,10 +896,8 @@ TEST_CASE("Integration: sticky window on another workspace can take focus when m
 TEST_CASE("Integration: stashing a visible sticky window restores focus fallback", "[integration][focus][sticky]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -1007,12 +909,10 @@ TEST_CASE("Integration: stashing a visible sticky window restores focus fallback
     REQUIRE(net_wm_state_sticky != XCB_NONE);
 
     xcb_window_t fallback = create_window(conn, 10, 10, 220, 160);
-    map_window(conn, fallback);
-    REQUIRE(wait_for_active_window(conn, fallback, kTimeout));
+    REQUIRE(map_until_active(conn, fallback, kTimeout));
 
     xcb_window_t sticky = create_window(conn, 40, 40, 220, 160);
-    map_window(conn, sticky);
-    REQUIRE(wait_for_active_window(conn, sticky, kTimeout));
+    REQUIRE(map_until_active(conn, sticky, kTimeout));
 
     send_client_message(conn, sticky, net_wm_desktop, 1);
     REQUIRE(wait_for_property_cardinal(conn.get(), sticky, net_wm_desktop, 1, kTimeout));
@@ -1038,10 +938,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -1053,12 +951,10 @@ TEST_CASE(
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t fallback = create_window(conn, 10, 10, 220, 160);
-    map_window(conn, fallback);
-    REQUIRE(wait_for_active_window(conn, fallback, kTimeout));
+    REQUIRE(map_until_active(conn, fallback, kTimeout));
 
     xcb_window_t sticky = create_window(conn, 40, 40, 220, 160);
-    map_window(conn, sticky);
-    REQUIRE(wait_for_active_window(conn, sticky, kTimeout));
+    REQUIRE(map_until_active(conn, sticky, kTimeout));
 
     send_client_message(conn, sticky, net_wm_desktop, 1);
     REQUIRE(wait_for_property_cardinal(conn.get(), sticky, net_wm_desktop, 1, kTimeout));
@@ -1085,10 +981,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
@@ -1096,8 +990,7 @@ TEST_CASE(
     REQUIRE(net_wm_state_fullscreen != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
 
@@ -1117,10 +1010,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
@@ -1130,8 +1021,7 @@ TEST_CASE(
     REQUIRE(net_restack_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
 
@@ -1155,10 +1045,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t dialog_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
@@ -1168,8 +1056,7 @@ TEST_CASE(
     REQUIRE(net_wm_state_fullscreen != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
 
@@ -1197,10 +1084,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
@@ -1208,8 +1093,7 @@ TEST_CASE(
     REQUIRE(net_wm_state_fullscreen != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 640, 360);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
 
@@ -1233,10 +1117,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t dialog_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
@@ -1247,8 +1129,7 @@ TEST_CASE(
 
     xcb_window_t w1 = create_window(conn, 100, 120, 320, 180);
     set_window_type(conn, w1, dialog_type);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     send_client_message(conn, w1, net_wm_state, 1, net_wm_state_fullscreen, 0, 0, 0);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_fullscreen); }, kTimeout));
@@ -1277,10 +1158,8 @@ TEST_CASE("Integration: applications cannot minimize themselves", "[integration]
     bool fullscreen = GENERATE(false, true);
     CAPTURE(fullscreen);
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     auto atom = [&](char const* name) { return intern_atom(conn.get(), name); };
     xcb_atom_t net_wm_state = atom("_NET_WM_STATE");
     xcb_atom_t hidden = atom("_NET_WM_STATE_HIDDEN");
@@ -1307,8 +1186,7 @@ TEST_CASE("Integration: applications cannot minimize themselves", "[integration]
     hints.flags = XCB_ICCCM_WM_HINT_STATE;
     hints.initial_state = XCB_ICCCM_WM_STATE_ICONIC;
     xcb_icccm_set_wm_hints(conn.get(), w1, &hints);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     CHECK(get_wm_state(conn, w1, wm_state) == XCB_ICCCM_WM_STATE_NORMAL);
     CHECK_FALSE(has_state(conn, w1, hidden));
     CHECK_FALSE(property_has_atom(conn.get(), w1, atom("_NET_WM_ALLOWED_ACTIONS"), atom("_NET_WM_ACTION_MINIMIZE")));
@@ -1332,10 +1210,8 @@ TEST_CASE("Integration: applications cannot minimize themselves", "[integration]
 TEST_CASE("Integration: a focus change clears _NET_WM_STATE_FOCUSED from the previous window", "[integration][focus][ewmh]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_focused = intern_atom(conn.get(), "_NET_WM_STATE_FOCUSED");
@@ -1343,13 +1219,11 @@ TEST_CASE("Integration: a focus change clears _NET_WM_STATE_FOCUSED from the pre
     REQUIRE(net_wm_state_focused != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 20, 20, 320, 200);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w1, net_wm_state_focused); }, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 80, 80, 320, 200);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     REQUIRE(wait_for_condition([&]() { return !has_state(conn, w1, net_wm_state_focused); }, kTimeout));
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w2, net_wm_state_focused); }, kTimeout));
@@ -1364,10 +1238,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_number_of_desktops = intern_atom(conn.get(), "_NET_NUMBER_OF_DESKTOPS");
@@ -1382,14 +1254,12 @@ TEST_CASE(
 
     // Create a tiled parent on ws0 and map it.
     xcb_window_t parent = create_window(conn, 10, 10, 300, 200);
-    map_window(conn, parent);
-    REQUIRE(wait_for_active_window(conn, parent, kTimeout));
+    REQUIRE(map_until_active(conn, parent, kTimeout));
 
     // Create a transient for the parent and map it.
     xcb_window_t transient = create_window(conn, 50, 50, 200, 150);
     set_transient_for(conn, transient, parent);
-    map_window(conn, transient);
-    REQUIRE(wait_for_active_window(conn, transient, kTimeout));
+    REQUIRE(map_until_active(conn, transient, kTimeout));
 
     // Switch to workspace 1.
     send_client_message(conn, conn.root(), net_current_desktop, 1);
@@ -1414,27 +1284,22 @@ TEST_CASE(
 TEST_CASE("Integration: multiple transients of same parent all stack above it", "[integration][transient][stacking]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     // Create a tiled parent and map it.
     xcb_window_t parent = create_window(conn, 10, 10, 300, 200);
-    map_window(conn, parent);
-    REQUIRE(wait_for_active_window(conn, parent, kTimeout));
+    REQUIRE(map_until_active(conn, parent, kTimeout));
 
     // Create first transient dialog, set WM_TRANSIENT_FOR before mapping.
     xcb_window_t transient1 = create_window(conn, 40, 40, 180, 120);
     set_transient_for(conn, transient1, parent);
-    map_window(conn, transient1);
-    REQUIRE(wait_for_active_window(conn, transient1, kTimeout));
+    REQUIRE(map_until_active(conn, transient1, kTimeout));
 
     // Create second transient dialog, set WM_TRANSIENT_FOR before mapping.
     xcb_window_t transient2 = create_window(conn, 70, 70, 180, 120);
     set_transient_for(conn, transient2, parent);
-    map_window(conn, transient2);
-    REQUIRE(wait_for_active_window(conn, transient2, kTimeout));
+    REQUIRE(map_until_active(conn, transient2, kTimeout));
 
     // Both transients must be stacked above the parent.
     REQUIRE(wait_for_condition([&]() { return is_stacked_above(conn, transient1, parent); }, kTimeout));
@@ -1448,9 +1313,7 @@ TEST_CASE("Integration: multiple transients of same parent all stack above it", 
 TEST_CASE("Integration: unchanged stacking policy repairs an external server restack", "[integration][stacking]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     xcb_warp_pointer(conn.get(), XCB_NONE, conn.root(), 0, 0, 0, 0, 0, 0);
     xcb_flush(conn.get());
     std::vector<xcb_window_t> windows;
@@ -1458,8 +1321,7 @@ TEST_CASE("Integration: unchanged stacking policy repairs an external server res
     {
         auto window = create_window(conn, 10, 10, 100, 100);
         windows.push_back(window);
-        map_window(conn, window);
-        REQUIRE(wait_for_active_window(conn, window, kTimeout));
+        REQUIRE(map_until_active(conn, window, kTimeout));
     }
     auto actual_order = [&]
     {
@@ -1491,7 +1353,7 @@ TEST_CASE("Integration: unchanged stacking policy repairs an external server res
         },
         kTimeout
     ));
-    auto result = run_lwmctl(env->wm, { "window", "focus", std::to_string(windows.back()) });
+    auto result = run_lwmctl(env.wm, { "window", "focus", std::to_string(windows.back()) });
     REQUIRE(result);
     REQUIRE(result->exit_code == 0);
     REQUIRE(wait_for_condition([&] { return actual_order() == windows; }, kTimeout));
@@ -1504,22 +1366,18 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto a = create_window(conn, 10, 10, 100, 100);
     auto b = create_window(conn, 10, 10, 100, 100);
-    map_window(conn, a);
-    REQUIRE(wait_for_active_window(conn, a, kTimeout));
-    map_window(conn, b);
-    REQUIRE(wait_for_active_window(conn, b, kTimeout));
+    REQUIRE(map_until_active(conn, a, kTimeout));
+    REQUIRE(map_until_active(conn, b, kTimeout));
     auto unknown = intern_atom(conn.get(), "_LWM_TEST_UNKNOWN_STATE");
     auto focused = intern_atom(conn.get(), "_NET_WM_STATE_FOCUSED");
     set_initial_window_state(conn, a, { unknown });
     set_initial_window_state(conn, b, { unknown, focused });
     for (auto target : { a, b })
     {
-        auto result = run_lwmctl(env->wm, { "window", "focus", std::to_string(target) });
+        auto result = run_lwmctl(env.wm, { "window", "focus", std::to_string(target) });
         REQUIRE(result);
         REQUIRE(result->exit_code == 0);
         CHECK(has_state(conn, target, focused));
@@ -1531,7 +1389,7 @@ TEST_CASE(
     xcb_set_input_focus(conn.get(), XCB_INPUT_FOCUS_POINTER_ROOT, conn.root(), XCB_CURRENT_TIME);
     xcb_flush(conn.get());
     REQUIRE(wait_for_x_input_focus(conn, conn.root(), kTimeout));
-    auto result = run_lwmctl(env->wm, { "window", "focus", std::to_string(b) });
+    auto result = run_lwmctl(env.wm, { "window", "focus", std::to_string(b) });
     REQUIRE(result);
     REQUIRE(result->exit_code == 0);
     REQUIRE(wait_for_x_input_focus(conn, b, kTimeout));
@@ -1547,9 +1405,7 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     xcb_warp_pointer(conn.get(), XCB_NONE, conn.root(), 0, 0, 0, 0, 0, 0);
     xcb_flush(conn.get());
     std::vector<xcb_window_t> windows;
@@ -1559,12 +1415,11 @@ TEST_CASE(
         if (i == 1)
             set_transient_for(conn, w, windows.front());
         windows.push_back(w);
-        map_window(conn, w);
-        REQUIRE(wait_for_active_window(conn, w, kTimeout));
+        REQUIRE(map_until_active(conn, w, kTimeout));
     }
     auto command = [&](std::string argument, xcb_window_t expected)
     {
-        auto result = run_lwmctl(env->wm, { "window", "focus", argument });
+        auto result = run_lwmctl(env.wm, { "window", "focus", argument });
         REQUIRE(result);
         REQUIRE(result->exit_code == 0);
         REQUIRE(result->stdout_text.empty());
@@ -1584,8 +1439,7 @@ TEST_CASE(
     observe_title_after_events(conn, windows[3]);
     command("next", windows[2]);
     auto added = create_window(conn, 20, 20, 200, 150);
-    map_window(conn, added);
-    REQUIRE(wait_for_active_window(conn, added, kTimeout));
+    REQUIRE(map_until_active(conn, added, kTimeout));
     command("next", windows[2]);
     command("next", windows[3]);
     for (int i : { 1, 2, 3 }) destroy_window(conn, windows[i]);
@@ -1604,15 +1458,12 @@ names = ["1", "2"]
 "F5" = "window focus next"
 "F6" = "window focus prev"
 )");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     xcb_warp_pointer(conn.get(), XCB_NONE, conn.root(), 0, 0, 0, 0, 0, 0);
     xcb_flush(conn.get());
     auto sticky = create_window(conn, 20, 20, 200, 150);
     set_initial_window_state(conn, sticky, { intern_atom(conn.get(), "_NET_WM_STATE_STICKY") });
-    map_window(conn, sticky);
-    REQUIRE(wait_for_active_window(conn, sticky, kTimeout));
+    REQUIRE(map_until_active(conn, sticky, kTimeout));
     send_client_message(conn, conn.root(), intern_atom(conn.get(), "_NET_CURRENT_DESKTOP"), 1);
     REQUIRE(wait_for_property_cardinal(
         conn.get(),
@@ -1622,11 +1473,9 @@ names = ["1", "2"]
         kTimeout
     ));
     auto a = create_window(conn, 20, 20, 200, 150);
-    map_window(conn, a);
-    REQUIRE(wait_for_active_window(conn, a, kTimeout));
+    REQUIRE(map_until_active(conn, a, kTimeout));
     auto b = create_window(conn, 20, 20, 200, 150);
-    map_window(conn, b);
-    REQUIRE(wait_for_active_window(conn, b, kTimeout));
+    REQUIRE(map_until_active(conn, b, kTimeout));
     auto key = [&](xcb_keysym_t symbol, xcb_window_t expected)
     {
         auto code = first_keycode_for_keysym(conn, symbol);
@@ -1659,9 +1508,7 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     xcb_warp_pointer(conn.get(), XCB_NONE, conn.root(), 0, 0, 0, 0, 0, 0);
     xcb_flush(conn.get());
     std::vector<xcb_window_t> windows;
@@ -1709,7 +1556,7 @@ TEST_CASE(
     require_order({ a, c, b });
     for (int i = 0; i < 3; ++i)
     {
-        auto reply = run_lwmctl(env->wm, { "window", "focus", std::to_string(c) });
+        auto reply = run_lwmctl(env.wm, { "window", "focus", std::to_string(c) });
         REQUIRE(reply);
         REQUIRE(reply->exit_code == 0);
         require_order({ a, c, b });
@@ -1721,7 +1568,7 @@ TEST_CASE(
     set_transient_for(conn, c, b);
     for (auto target : { a, c })
     {
-        auto reply = run_lwmctl(env->wm, { "window", "focus", std::to_string(target) });
+        auto reply = run_lwmctl(env.wm, { "window", "focus", std::to_string(target) });
         REQUIRE(reply);
         REQUIRE(reply->exit_code == 0);
         require_order(target == a ? std::vector<xcb_window_t>{ b, c, a } : std::vector<xcb_window_t>{ b, a, c });
@@ -1742,18 +1589,14 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto desktop = create_window(conn, 0, 0, 100, 100);
     set_window_type(conn, desktop, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DESKTOP"));
     map_window(conn, desktop);
     auto suppressed = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, suppressed);
-    REQUIRE(wait_for_active_window(conn, suppressed, kTimeout));
+    REQUIRE(map_until_active(conn, suppressed, kTimeout));
     auto owner = create_window(conn, 20, 20, 200, 150);
-    map_window(conn, owner);
-    REQUIRE(wait_for_active_window(conn, owner, kTimeout));
+    REQUIRE(map_until_active(conn, owner, kTimeout));
     send_client_message(
         conn,
         owner,
@@ -1788,8 +1631,7 @@ TEST_CASE(
 TEST_CASE("Integration: focus that restacks windows under a still pointer stays", "[integration][focus][stacking]")
 {
     auto env = TestEnvironment::create("[layout]\nstrategy = \"monocle\"\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     std::vector<xcb_window_t> tiles;
     for (int i = 0; i < 3; ++i)
     {
@@ -1798,8 +1640,7 @@ TEST_CASE("Integration: focus that restacks windows under a still pointer stays"
         REQUIRE(wait_for_active_window(conn, tiles.back(), kTimeout));
     }
     auto floating = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, floating);
-    REQUIRE(wait_for_active_window(conn, floating, kTimeout));
+    REQUIRE(map_until_active(conn, floating, kTimeout));
     ipc_ok("window float");
     // Keep the floating window away from the pointer, which rests over the tiles.
     uint32_t const corner[] = { 1000, 600 };

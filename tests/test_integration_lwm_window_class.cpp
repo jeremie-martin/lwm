@@ -9,32 +9,18 @@ namespace {
 
 constexpr auto kTimeout = std::chrono::seconds(2);
 
-bool wait_for_window_class(X11Connection& conn, xcb_atom_t atom, xcb_window_t window, std::string expected)
-{
-    return wait_for_condition(
-        [&conn, atom, window, &expected]()
-        {
-            auto value = get_window_property_string(conn.get(), window, atom);
-            return value.has_value() && *value == expected;
-        },
-        kTimeout
-    );
-}
-
 } // namespace
 
 TEST_CASE("Integration: tiled window publishes _LWM_WINDOW_CLASS = tiled", "[integration][ewmh][lwm_window_class]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
     map_window(conn, window);
 
-    REQUIRE(wait_for_window_class(conn, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"), window, "tiled"));
+    REQUIRE(wait_for_window_class(conn, window, "tiled", kTimeout));
 
     destroy_window(conn, window);
 }
@@ -42,10 +28,8 @@ TEST_CASE("Integration: tiled window publishes _LWM_WINDOW_CLASS = tiled", "[int
 TEST_CASE("Integration: dialog window publishes _LWM_WINDOW_CLASS = floating", "[integration][ewmh][lwm_window_class]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t dialog_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     REQUIRE(dialog_type != XCB_NONE);
@@ -54,7 +38,7 @@ TEST_CASE("Integration: dialog window publishes _LWM_WINDOW_CLASS = floating", "
     set_window_type(conn, window, dialog_type);
     map_window(conn, window);
 
-    REQUIRE(wait_for_window_class(conn, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"), window, "floating"));
+    REQUIRE(wait_for_window_class(conn, window, "floating", kTimeout));
 
     destroy_window(conn, window);
 }
@@ -62,10 +46,8 @@ TEST_CASE("Integration: dialog window publishes _LWM_WINDOW_CLASS = floating", "
 TEST_CASE("Integration: dock window publishes _LWM_WINDOW_CLASS = dock", "[integration][ewmh][lwm_window_class]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t dock_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DOCK");
     REQUIRE(dock_type != XCB_NONE);
@@ -74,7 +56,7 @@ TEST_CASE("Integration: dock window publishes _LWM_WINDOW_CLASS = dock", "[integ
     set_window_type(conn, window, dock_type);
     map_window(conn, window);
 
-    REQUIRE(wait_for_window_class(conn, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"), window, "dock"));
+    REQUIRE(wait_for_window_class(conn, window, "dock", kTimeout));
 
     destroy_window(conn, window);
 }
@@ -85,21 +67,19 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
     map_window(conn, window);
 
-    REQUIRE(wait_for_window_class(conn, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"), window, "tiled"));
+    REQUIRE(wait_for_window_class(conn, window, "tiled", kTimeout));
 
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    REQUIRE(wait_for_window_class(conn, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"), window, "floating"));
+    REQUIRE(wait_for_window_class(conn, window, "floating", kTimeout));
 
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL"));
-    REQUIRE(wait_for_window_class(conn, intern_atom(conn.get(), "_LWM_WINDOW_CLASS"), window, "tiled"));
+    REQUIRE(wait_for_window_class(conn, window, "tiled", kTimeout));
 
     destroy_window(conn, window);
 }
@@ -107,9 +87,7 @@ TEST_CASE(
 TEST_CASE("Integration: the first recognized window type wins", "[integration][ewmh][classification]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto property = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE");
     auto published = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
     auto normal = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL");
@@ -138,7 +116,7 @@ TEST_CASE("Integration: the first recognized window type wins", "[integration][e
             types.data()
         );
         map_window(conn, window);
-        REQUIRE(wait_for_window_class(conn, published, window, expected));
+        REQUIRE(wait_for_window_class(conn, window, expected, kTimeout));
         destroy_window(conn, window);
     }
 }

@@ -17,15 +17,12 @@ bool near(nlohmann::json const& value, double expected) { return std::abs(value.
 TEST_CASE("Integration: watch prints the attached state, then only changed states", "[integration][watch]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 200, 150);
     set_window_wm_class(conn, window, "escaped-instance", "escaped-class");
     std::string title = "quote \" and slash \\ line\n tab\t";
     set_window_title(conn, window, title);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     Watcher watcher;
     auto attached = watcher.state();
     CHECK(attached == ipc_json("state"));
@@ -60,15 +57,11 @@ TEST_CASE("Integration: watch reports layout changes from bindings, IPC and spli
         "[layout]\nmin_ratio = 0.1\n[appearance]\npadding = 10\nborder_width = 1\n"
         "[binds]\n\"super+l\" = 'ratio adjust 0.05'\n"
     );
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto first = create_window(conn, 10, 10, 200, 200);
     auto second = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, first);
-    REQUIRE(wait_for_active_window(conn, first, kTimeout));
-    map_window(conn, second);
-    REQUIRE(wait_for_active_window(conn, second, kTimeout));
+    REQUIRE(map_until_active(conn, first, kTimeout));
+    REQUIRE(map_until_active(conn, second, kTimeout));
     Watcher watcher;
     auto workspace = [&] { return watcher.state().at("workspaces").at("monitors").at(0).at("workspaces").at(0); };
     CHECK(near(workspace().at("ratio"), 0.5));
@@ -110,15 +103,12 @@ TEST_CASE("Integration: watch reports layout changes from bindings, IPC and spli
 TEST_CASE("Integration: state publication pauses during a drag and resumes at release", "[integration][watch][drag]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto first = create_window(conn, 10, 10, 200, 150);
     auto second = create_window(conn, 10, 10, 200, 150);
     for (auto window : { first, second })
     {
-        map_window(conn, window);
-        REQUIRE(wait_for_active_window(conn, window, kTimeout));
+        REQUIRE(map_until_active(conn, window, kTimeout));
     }
     auto published = [&]
     {
@@ -148,9 +138,7 @@ TEST_CASE("Integration: state publication pauses during a drag and resumes at re
 TEST_CASE("Integration: watch exits normally when its consumer closes", "[integration][watch]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     Watcher watcher;
     REQUIRE(watcher.line());
     watcher.output.reset();
@@ -175,12 +163,9 @@ TEST_CASE("Integration: watch exits normally when its consumer closes", "[integr
 TEST_CASE("Integration: watch follows an exec restart", "[integration][watch][restart]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 30, 40, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     Watcher watcher;
     CHECK(watcher.state().at("windows").at("focused") == window);
     auto previous = wm_instance(conn);
@@ -206,9 +191,7 @@ TEST_CASE("Integration: watch follows an exec restart", "[integration][watch][re
 TEST_CASE("Integration: a state too large for one X request is withheld rather than fatal", "[integration][watch]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     // Control bytes expand sixfold as JSON escapes: maximal titles and classes add
     // about 70 KB of state per window, enough to exceed the server's request limit.
     std::string text(4096, '\x01');
@@ -224,7 +207,7 @@ TEST_CASE("Integration: a state too large for one X request is withheld rather t
     REQUIRE(wait_for_active_window(conn, windows.back(), std::chrono::seconds(40))); // Slow under sanitizers
     CHECK(send_ipc_command("state", std::chrono::seconds(10)) == "error response too large");
     CHECK(send_ipc_command("version").value_or("").starts_with("ok "));
-    CHECK(env->wm.running());
+    CHECK(env.wm.running());
     for (auto window : windows) destroy_window(conn, window);
 }
 
@@ -234,12 +217,9 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     Watcher watcher;
     watcher.state();
     std::string title, expected;

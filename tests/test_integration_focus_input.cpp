@@ -20,20 +20,6 @@ namespace {
 
 constexpr auto kTimeout = std::chrono::seconds(2);
 
-/// Set WM_HINTS with the input field (ICCCM).
-/// @param accepts_input  false for "Globally Active" windows that handle WM_TAKE_FOCUS themselves.
-void set_wm_hints_input(X11Connection& conn, xcb_window_t window, bool accepts_input)
-{
-    // WM_HINTS layout: flags(CARD32), input(BOOL), initial_state, icon_pixmap,
-    //   icon_window, icon_x, icon_y, icon_mask, window_group — total 9 CARD32 values.
-    xcb_atom_t wm_hints_atom = intern_atom(conn.get(), "WM_HINTS");
-    uint32_t hints[9] = {};
-    hints[0] = 1; // InputHint flag
-    hints[1] = accepts_input ? 1 : 0;
-    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, window, wm_hints_atom, wm_hints_atom, 32, 9, hints);
-    xcb_flush(conn.get());
-}
-
 /// Set WM_PROTOCOLS on a window (e.g., WM_TAKE_FOCUS, WM_DELETE_WINDOW).
 void set_wm_protocols(X11Connection& conn, xcb_window_t window, std::initializer_list<xcb_atom_t> protocols)
 {
@@ -87,18 +73,14 @@ uint32_t observe_server_time(X11Connection& conn)
 TEST_CASE("Integration: X input focus matches _NET_ACTIVE_WINDOW for passive windows", "[integration][focus][input]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     CHECK(wait_for_x_input_focus(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
     CHECK(wait_for_x_input_focus(conn, w2, kTimeout));
 
     destroy_window(conn, w2);
@@ -110,14 +92,12 @@ TEST_CASE("Integration: focus delivers WM_TAKE_FOCUS and reasserts keyboard focu
     bool accepts_input = GENERATE(false, true);
     CAPTURE(accepts_input);
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto take_focus = intern_atom(conn.get(), "WM_TAKE_FOCUS");
     auto protocols = intern_atom(conn.get(), "WM_PROTOCOLS");
     auto active = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
     auto window = create_window(conn, 10, 10, 200, 150);
-    set_wm_hints_input(conn, window, accepts_input);
+    set_wm_hints(conn, window, accepts_input);
     set_wm_protocols(conn, window, { take_focus });
     auto messages = [&]
     {
@@ -152,8 +132,7 @@ TEST_CASE("Integration: focus delivers WM_TAKE_FOCUS and reasserts keyboard focu
         if (timestamp)
             CHECK(static_cast<int32_t>(received[0].data.data32[1] - *timestamp) >= 0);
     };
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     require_delivery();
 
     // Use real server timestamps from an unmapped client-owned window. Invented
@@ -203,7 +182,7 @@ TEST_CASE("Integration: startup and restart give a child-focusing client a valid
                       XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, nullptr);
     auto protocols = intern_atom(conn.get(), "WM_PROTOCOLS");
     auto take_focus = intern_atom(conn.get(), "WM_TAKE_FOCUS");
-    set_wm_hints_input(conn, window, false);
+    set_wm_hints(conn, window, false);
     set_wm_protocols(conn, window, { take_focus });
     xcb_map_window(conn.get(), child);
     map_window(conn, window);
@@ -275,18 +254,14 @@ TEST_CASE("Integration: revealing a workspace preserves explicit focus under a s
     bool take_focus = GENERATE(false, true);
     CAPTURE(take_focus);
     auto env = TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     xcb_warp_pointer(conn.get(), XCB_NONE, conn.root(), 0, 0, 0, 0, 0, 0);
     auto first = create_window(conn, 10, 10, 200, 150);
     auto target = create_window(conn, 40, 40, 200, 150);
     if (take_focus)
         set_wm_protocols(conn, target, { intern_atom(conn.get(), "WM_TAKE_FOCUS") });
-    map_window(conn, first);
-    REQUIRE(wait_for_active_window(conn, first, kTimeout));
-    map_window(conn, target);
-    REQUIRE(wait_for_active_window(conn, target, kTimeout));
+    REQUIRE(map_until_active(conn, first, kTimeout));
+    REQUIRE(map_until_active(conn, target, kTimeout));
     auto tile = require_window_geometry(conn, first);
 
     ipc_ok("workspace switch 1");
@@ -311,20 +286,16 @@ TEST_CASE("Integration: revealing a workspace preserves explicit focus under a s
 TEST_CASE("Integration: _NET_ACTIVE_WINDOW request produces matching X input focus", "[integration][focus][input]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     // Request focus via _NET_ACTIVE_WINDOW
     send_client_message(conn, w1, net_active_window, 2, XCB_CURRENT_TIME, 0, 0, 0);

@@ -22,18 +22,6 @@ bool has_wm_hints_urgency(xcb_connection_t* conn, xcb_window_t window)
     return false;
 }
 
-void set_wm_hints_urgency(xcb_connection_t* conn, xcb_window_t window, bool urgent)
-{
-    constexpr uint32_t XUrgencyHint = 256;
-    xcb_icccm_wm_hints_t hints = {};
-    hints.flags = XCB_ICCCM_WM_HINT_INPUT;
-    hints.input = 1;
-    if (urgent)
-        hints.flags |= XUrgencyHint;
-    xcb_icccm_set_wm_hints(conn, window, &hints);
-    xcb_flush(conn);
-}
-
 } // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -46,11 +34,9 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -59,13 +45,11 @@ TEST_CASE(
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
     set_window_wm_class(conn, w1, "ghostty", "Ghostty");
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
     set_window_wm_class(conn, w2, "ghostty", "Ghostty");
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     std::string window_arg = std::to_string(w1);
     auto result = run_lwmctl(wm, { "window", "attention", window_arg });
@@ -87,11 +71,9 @@ TEST_CASE(
 TEST_CASE("Integration: window attention on the active window is ignored", "[integration][notify_attention]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -99,8 +81,7 @@ TEST_CASE("Integration: window attention on the active window is ignored", "[int
     REQUIRE(net_wm_state_demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     // The user is already focused on the window — no urgency needed.
     std::string window_arg = std::to_string(w1);
@@ -116,11 +97,9 @@ TEST_CASE("Integration: window attention on the active window is ignored", "[int
 TEST_CASE("Integration: window attention clears on focus", "[integration][notify_attention]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -130,12 +109,10 @@ TEST_CASE("Integration: window attention clears on focus", "[integration][notify
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     // Mark w1 urgent
     std::string window_arg = std::to_string(w1);
@@ -163,11 +140,9 @@ TEST_CASE("Integration: window attention clears on focus", "[integration][notify
 TEST_CASE("Integration: window attention rejects an unmanaged window ID", "[integration][notify_attention]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -175,12 +150,10 @@ TEST_CASE("Integration: window attention rejects an unmanaged window ID", "[inte
     REQUIRE(net_wm_state_demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     auto result = run_lwmctl(wm, { "window", "attention", "0" });
     REQUIRE(result.has_value());
@@ -196,11 +169,8 @@ TEST_CASE("Integration: window attention rejects an unmanaged window ID", "[inte
 TEST_CASE("Integration: window attention rejects extra tokens after the window id", "[integration][notify_attention]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -208,12 +178,10 @@ TEST_CASE("Integration: window attention rejects extra tokens after the window i
     REQUIRE(net_wm_state_demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     std::string arg = std::to_string(w1) + " app-name=Ghostty";
     auto result = send_ipc_command("window attention " + arg);
@@ -228,11 +196,9 @@ TEST_CASE("Integration: window attention rejects extra tokens after the window i
 TEST_CASE("Integration: window attention accepts hex window id", "[integration][notify_attention]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -240,12 +206,10 @@ TEST_CASE("Integration: window attention accepts hex window id", "[integration][
     REQUIRE(net_wm_state_demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     std::ostringstream hex_arg;
     hex_arg << "0x" << std::hex << w1;
@@ -267,11 +231,9 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -281,19 +243,17 @@ TEST_CASE(
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     bool app_urgent = GENERATE(false, true);
     bool delete_hints = GENERATE(false, true);
     CAPTURE(app_urgent, delete_hints);
     if (app_urgent)
     {
-        set_wm_hints_urgency(conn.get(), w1, true);
+        set_wm_hints(conn, w1, true, true);
         observe_title_after_events(conn, w1);
         REQUIRE(property_has_atom(conn.get(), w1, net_wm_state, net_wm_state_demands_attention));
     }
@@ -314,7 +274,7 @@ TEST_CASE(
         xcb_flush(conn.get());
     }
     else
-        set_wm_hints_urgency(conn.get(), w1, false);
+        set_wm_hints(conn, w1, true, false);
 
     // Urgency should still be present once the WM has handled the rewrite.
     observe_title_after_events(conn, w1);
@@ -342,11 +302,9 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -356,12 +314,10 @@ TEST_CASE(
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     std::string window_arg = std::to_string(w1);
     run_lwmctl(wm, { "window", "attention", window_arg });
@@ -395,10 +351,8 @@ TEST_CASE(
 TEST_CASE("Integration: app-only urgency clears on app WM_HINTS rewrite", "[integration][notify_attention][wm_hints]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -406,14 +360,12 @@ TEST_CASE("Integration: app-only urgency clears on app WM_HINTS rewrite", "[inte
     REQUIRE(net_wm_state_demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
-    set_wm_hints_urgency(conn.get(), w1, true);
+    set_wm_hints(conn, w1, true, true);
     REQUIRE(wait_for_condition(
         [&]()
         {
@@ -431,7 +383,7 @@ TEST_CASE("Integration: app-only urgency clears on app WM_HINTS rewrite", "[inte
         xcb_flush(conn.get());
     }
     else
-        set_wm_hints_urgency(conn.get(), w1, false);
+        set_wm_hints(conn, w1, true, false);
     REQUIRE(wait_for_condition(
         [&]()
         {
@@ -451,11 +403,9 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -463,14 +413,12 @@ TEST_CASE(
     REQUIRE(net_wm_state_demands_attention != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
-    set_wm_hints_urgency(conn.get(), w1, true);
+    set_wm_hints(conn, w1, true, true);
     REQUIRE(wait_for_condition(
         [&]()
         {
@@ -518,11 +466,9 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
-    auto& wm = test_env->wm;
+    auto& conn = test_env.conn;
+    auto& wm = test_env.wm;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t net_wm_state_demands_attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
@@ -532,12 +478,10 @@ TEST_CASE(
     REQUIRE(net_active_window != XCB_NONE);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     std::string window_arg = std::to_string(w1);
     auto notify_result = run_lwmctl(wm, { "window", "attention", window_arg });
@@ -593,15 +537,11 @@ TEST_CASE(
 TEST_CASE("Integration: mirrored urgency refreshes panels without changing the client list", "[integration][notify_attention]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     auto first = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, first);
-    REQUIRE(wait_for_active_window(conn, first, kTimeout));
+    REQUIRE(map_until_active(conn, first, kTimeout));
     auto second = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, second);
-    REQUIRE(wait_for_active_window(conn, second, kTimeout));
+    REQUIRE(map_until_active(conn, second, kTimeout));
     observe_title_after_events(conn, second);
 
     auto client_list = intern_atom(conn.get(), "_NET_CLIENT_LIST");
@@ -635,7 +575,7 @@ TEST_CASE("Integration: mirrored urgency refreshes panels without changing the c
     CHECK(notifications() == 0);
 
     // Restoring a withdrawn mirror also refreshes panels, without changing intent.
-    set_wm_hints_urgency(conn.get(), first, false);
+    set_wm_hints(conn, first, true, false);
     observe_title_after_events(conn, first);
     CHECK(notifications() == 1);
     CHECK(has_wm_hints_urgency(conn.get(), first));
@@ -650,16 +590,13 @@ TEST_CASE("Integration: mirrored urgency refreshes panels without changing the c
 TEST_CASE("Integration: active window rejects app urgency hints", "[integration][notify_attention][wm_hints]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     auto net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     auto attention = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
     auto window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
 
-    set_wm_hints_urgency(conn.get(), window, true);
+    set_wm_hints(conn, window, true, true);
     observe_title_after_events(conn, window);
     REQUIRE_FALSE(has_wm_hints_urgency(conn.get(), window));
     REQUIRE_FALSE(property_has_atom(conn.get(), window, net_wm_state, attention));

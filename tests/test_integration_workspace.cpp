@@ -262,10 +262,8 @@ std::optional<std::vector<xcb_window_t>> get_client_list(X11Connection& conn, xc
 TEST_CASE("Integration: workspace switch back and forth", "[integration][workspace]")
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_number_of_desktops = intern_atom(conn.get(), "_NET_NUMBER_OF_DESKTOPS");
@@ -286,10 +284,8 @@ TEST_CASE("Integration: workspace switch back and forth", "[integration][workspa
 TEST_CASE("Integration: windows persist across workspace switches", "[integration][workspace]")
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -302,8 +298,7 @@ TEST_CASE("Integration: windows persist across workspace switches", "[integratio
     REQUIRE(num_desktops == 2);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     uint32_t initial_desktop = require_property_cardinal(conn.get(), conn.root(), net_current_desktop);
     uint32_t w1_desktop = require_property_cardinal(conn.get(), w1, net_wm_desktop);
@@ -328,10 +323,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -349,8 +342,7 @@ TEST_CASE(
 
     // Create window and make it fullscreen
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     // Send _NET_WM_STATE_FULLSCREEN message to toggle fullscreen
     uint32_t values[5] = { 1, net_wm_state_fullscreen, 0, 0, 0 };
@@ -428,10 +420,8 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_current_desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -454,15 +444,13 @@ TEST_CASE(
     REQUIRE(num_desktops >= 2);
 
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
     uint32_t event_mask = XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_STRUCTURE_NOTIFY;
     xcb_change_window_attributes(conn.get(), w2, XCB_CW_EVENT_MASK, &event_mask);
     xcb_flush(conn.get());
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
     REQUIRE(wait_for_x_input_focus(conn, w2, kTimeout));
     drain_window_visibility_events(conn, w2);
 
@@ -535,21 +523,16 @@ TEST_CASE(
 TEST_CASE("Integration: monocle layout assigns identical geometries", "[integration][layout][monocle]")
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     xcb_window_t w3 = create_window(conn, 70, 70, 200, 150);
-    map_window(conn, w3);
-    REQUIRE(wait_for_active_window(conn, w3, kTimeout));
+    REQUIRE(map_until_active(conn, w3, kTimeout));
 
     auto g1 = get_window_geometry(conn, w1);
     auto g2 = get_window_geometry(conn, w2);
@@ -560,7 +543,7 @@ TEST_CASE("Integration: monocle layout assigns identical geometries", "[integrat
     bool all_equal_master_stack = (*g1 == *g2) && (*g2 == *g3);
     REQUIRE_FALSE(all_equal_master_stack);
 
-    auto result = run_lwmctl(test_env->wm, { "layout", "set", "monocle" });
+    auto result = run_lwmctl(test_env.wm, { "layout", "set", "monocle" });
     REQUIRE(result.has_value());
     REQUIRE(result->exit_code == 0);
 
@@ -576,7 +559,7 @@ TEST_CASE("Integration: monocle layout assigns identical geometries", "[integrat
     );
     REQUIRE(ok);
 
-    auto restore = run_lwmctl(test_env->wm, { "layout", "set", "master-stack" });
+    auto restore = run_lwmctl(test_env.wm, { "layout", "set", "master-stack" });
     REQUIRE(restore.has_value());
     REQUIRE(restore->exit_code == 0);
 
@@ -596,13 +579,10 @@ name = "terminal"
 spawn = ["/bin/true"]
 match = { class = "ScratchpadClass" }
 )");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
 
     auto stash = send_ipc_command("scratchpad stash");
     REQUIRE(stash.has_value());
@@ -632,16 +612,13 @@ match = { class = "ScratchpadClass" }
 TEST_CASE("Integration: managed windows publish zero frame extents", "[integration][ewmh][frame_extents]")
 {
     auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_atom_t frame_extents = intern_atom(conn.get(), "_NET_FRAME_EXTENTS");
     REQUIRE(frame_extents != XCB_NONE);
 
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     REQUIRE(wait_for_condition([&]() { return get_frame_extents(conn, window, frame_extents).has_value(); }, kTimeout));
 
     auto extents = get_frame_extents(conn, window, frame_extents);
@@ -660,32 +637,26 @@ names = ["1", "2"]
 [binds]
 "super+j" = "window swap next"
 )");
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
     xcb_window_t w2 = create_window(conn, 40, 40, 200, 150);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
     xcb_window_t w3 = create_window(conn, 70, 70, 200, 150);
-    map_window(conn, w3);
-    REQUIRE(wait_for_active_window(conn, w3, kTimeout));
+    REQUIRE(map_until_active(conn, w3, kTimeout));
 
     xcb_atom_t dialog = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     REQUIRE(dialog != XCB_NONE);
     xcb_window_t floating = create_window(conn, 100, 100, 180, 120);
     set_window_type(conn, floating, dialog);
-    map_window(conn, floating);
-    REQUIRE(wait_for_active_window(conn, floating, kTimeout));
+    REQUIRE(map_until_active(conn, floating, kTimeout));
 
-    auto set_layout = run_lwmctl(test_env->wm, { "layout", "set", "monocle" });
+    auto set_layout = run_lwmctl(test_env.wm, { "layout", "set", "monocle" });
     REQUIRE(set_layout.has_value());
     REQUIRE(set_layout->exit_code == 0);
 
-    auto focus = run_lwmctl(test_env->wm, { "window", "focus", std::to_string(w1) });
+    auto focus = run_lwmctl(test_env.wm, { "window", "focus", std::to_string(w1) });
     REQUIRE(focus.has_value());
     REQUIRE(focus->exit_code == 0);
     REQUIRE(wait_for_active_window(conn, w1, kTimeout));
@@ -702,9 +673,7 @@ names = ["1", "2"]
 TEST_CASE("Integration: workspace, fullscreen, scratchpad and restart transitions compose", "[integration][sequence][restart]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!env)
-        SKIP("Xvfb not available");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto command = [&](std::string const& text)
     {
         auto response = send_ipc_command(text);
@@ -713,10 +682,8 @@ TEST_CASE("Integration: workspace, fullscreen, scratchpad and restart transition
     };
     xcb_window_t a = create_window(conn, 20, 20, 200, 200);
     xcb_window_t b = create_window(conn, 40, 40, 200, 200);
-    map_window(conn, a);
-    REQUIRE(wait_for_active_window(conn, a, kTimeout));
-    map_window(conn, b);
-    REQUIRE(wait_for_active_window(conn, b, kTimeout));
+    REQUIRE(map_until_active(conn, a, kTimeout));
+    REQUIRE(map_until_active(conn, b, kTimeout));
     auto state = intern_atom(conn.get(), "_NET_WM_STATE");
     auto fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
     auto desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -771,12 +738,9 @@ TEST_CASE("Integration: workspace, fullscreen, scratchpad and restart transition
 TEST_CASE("Integration: invalid ratio commands cannot poison layout state", "[integration][layout][ipc]")
 {
     auto env = TestEnvironment::create();
-    if (!env)
-        SKIP("Xvfb not available");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 20, 20, 200, 200);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     auto geometry = get_window_geometry(conn, window);
     REQUIRE(geometry);
     for (std::string action : { "set", "adjust" })
@@ -795,22 +759,19 @@ TEST_CASE("Integration: invalid ratio commands cannot poison layout state", "[in
 TEST_CASE("Integration: restart consumes its handoff and rejects damaged snapshots", "[integration][restart][malformed][layout][monocle]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     ipc_ok("workspace switch 1");
     auto first = create_window(conn, 10, 10, 200, 150);
     auto second = create_window(conn, 40, 40, 200, 150);
     for (auto window : { first, second })
     {
-        map_window(conn, window);
-        REQUIRE(wait_for_active_window(conn, window, kTimeout));
+        REQUIRE(map_until_active(conn, window, kTimeout));
     }
     ipc_ok("layout set monocle");
     REQUIRE(require_window_geometry(conn, first) == require_window_geometry(conn, second));
     auto instance = wm_instance(conn);
     REQUIRE(instance);
-    PausedRestart restart(env->wm);
+    PausedRestart restart(env.wm);
     auto property = intern_atom(conn.get(), "_LWM_RESTART");
     auto utf8 = intern_atom(conn.get(), "UTF8_STRING");
     auto snapshot = lwm::xproperty::text(conn.get(), conn.root(), property, utf8);
@@ -868,9 +829,7 @@ TEST_CASE("Integration: restart consumes its handoff and rejects damaged snapsho
 TEST_CASE("Integration: restart places unrecorded windows on the restored workspace", "[integration][restart]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\", \"3\"]\n");
-    if (!env)
-        SKIP("Test environment not available");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     REQUIRE(send_ipc_command("workspace switch 2")->starts_with("ok"));
     // A viewable window the old WM never managed, like one mapped during the exec gap.
     auto window = create_window(conn, 10, 10, 200, 150);
@@ -906,9 +865,7 @@ names = ["1", "2", "3", "4"]
 "super+Tab" = "workspace toggle"
 "super+r" = "restart"
 )");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     bool populated = false;
     SECTION("Empty workspaces") { }
     SECTION("Workspaces with clients") { populated = true; }
@@ -920,8 +877,7 @@ names = ["1", "2", "3", "4"]
         {
             auto window = create_window(conn, 20, 20, 200, 150);
             windows.push_back(window);
-            map_window(conn, window);
-            REQUIRE(wait_for_active_window(conn, window, kTimeout));
+            REQUIRE(map_until_active(conn, window, kTimeout));
         }
     }
     auto current = [&] { return ipc_json("workspace list").at("monitors").at(0).at("current_workspace"); };
@@ -1011,12 +967,9 @@ TEST_CASE(
 {
     auto env =
         TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n[[rules]]\napply = { floating = true }\n");
-    if (!env)
-        SKIP("X11 unavailable");
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 65535, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     auto normal = require_window_geometry(conn, window);
     auto border = get_window_border_width(conn, window);
     REQUIRE(normal.width > 20000);
@@ -1047,8 +1000,7 @@ TEST_CASE(
     REQUIRE(wait_for_condition([&] { return ipc_json("window list").at("windows").empty(); }, kTimeout));
     CHECK(require_window_geometry(conn, window) == normal);
     CHECK(get_window_border_width(conn, window) == border);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     CHECK_FALSE(is_hidden(conn, window));
     CHECK(require_window_geometry(conn, window) == normal);
     CHECK(get_window_border_width(conn, window) == border);
@@ -1061,17 +1013,15 @@ TEST_CASE(
 )
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = ['one']\n[[rules]]\napply = { floating = true }\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 65535, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     auto normal = require_window_geometry(conn, window);
     ipc_ok("scratchpad stash");
     REQUIRE(is_hidden(conn, window));
     auto previous = wm_instance(conn);
     REQUIRE(previous);
-    PausedRestart restart(env->wm);
+    PausedRestart restart(env.wm);
     CHECK_FALSE(is_hidden(conn, window));
     CHECK(require_window_geometry(conn, window) == normal);
     auto property = intern_atom(conn.get(), "_LWM_RESTART");
@@ -1105,11 +1055,9 @@ TEST_CASE(
 TEST_CASE("Integration: transferring WM ownership restores hidden client geometry", "[integration][visibility][ownership]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = ['one']\n[[rules]]\napply = { floating = true }\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 20, 30, 400, 300);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     auto normal = require_window_geometry(conn, window);
     auto border = get_window_border_width(conn, window);
     ipc_ok("scratchpad stash");
@@ -1117,7 +1065,7 @@ TEST_CASE("Integration: transferring WM ownership restores hidden client geometr
     auto successor = create_window(conn, 0, 0, 1, 1);
     xcb_set_selection_owner(conn.get(), successor, intern_atom(conn.get(), "WM_S0"), XCB_CURRENT_TIME);
     xcb_flush(conn.get());
-    auto status = env->wm.wait_for_exit(kTimeout);
+    auto status = env.wm.wait_for_exit(kTimeout);
     REQUIRE(status);
     REQUIRE(WIFEXITED(*status));
     CHECK(WEXITSTATUS(*status) == 0);
@@ -1132,18 +1080,16 @@ TEST_CASE("Integration: crash recovery shows clients the predecessor hid", "[int
 {
     std::string config = "[workspaces]\nnames = ['one', 'two']\n[[rules]]\napply = { floating = true }\n";
     auto env = TestEnvironment::create(config);
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 100, 90, 320, 220);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     auto normal = require_window_geometry(conn, window);
     auto border = get_window_border_width(conn, window);
     SECTION("NormalState client on an inactive workspace") { ipc_ok("workspace switch 1"); }
     SECTION("IconicState scratchpad client") { ipc_ok("scratchpad stash"); }
     REQUIRE(is_hidden(conn, window));
-    REQUIRE(kill(env->wm.pid(), SIGKILL) == 0);
-    auto status = env->wm.wait_for_exit(kTimeout);
+    REQUIRE(kill(env.wm.pid(), SIGKILL) == 0);
+    auto status = env.wm.wait_for_exit(kTimeout);
     REQUIRE(status);
     REQUIRE(WIFSIGNALED(*status));
     CHECK(WTERMSIG(*status) == SIGKILL);
@@ -1151,7 +1097,7 @@ TEST_CASE("Integration: crash recovery shows clients the predecessor hid", "[int
     // fresh adoption places it back on a monitor at its own size.
     REQUIRE(is_hidden(conn, window));
     REQUIRE(wait_for_condition([&] { return wm_owner(conn) == XCB_NONE; }, kTimeout));
-    LwmProcess successor(env->x11_env.display(), config);
+    LwmProcess successor(env.x11_env.display(), config);
     REQUIRE(wait_for_wm_ready(conn, kTimeout));
     REQUIRE(wait_for_active_window(conn, window, kTimeout));
     CHECK_FALSE(is_hidden(conn, window));
@@ -1165,11 +1111,9 @@ TEST_CASE("Integration: crash recovery shows clients the predecessor hid", "[int
 TEST_CASE("Integration: synthetic destruction and reparenting leave a client managed", "[integration][workspace]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     // Any client can send these to the root; only the server's own notifications count.
     alignas(4) char event[32]{ };
     SECTION("DestroyNotify")
@@ -1194,13 +1138,10 @@ TEST_CASE("Integration: synthetic destruction and reparenting leave a client man
 TEST_CASE("Integration: a window reparented before LWM maps it leaves management", "[integration][workspace]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_atom_t net_client_list = intern_atom(conn.get(), "_NET_CLIENT_LIST");
     auto marker = create_window(conn, 300, 300, 100, 100);
-    map_window(conn, marker);
-    REQUIRE(wait_for_active_window(conn, marker, kTimeout));
+    REQUIRE(map_until_active(conn, marker, kTimeout));
     // An override-redirect host, like a tray, is not managed itself.
     xcb_window_t host = xcb_generate_id(conn.get());
     uint32_t override_redirect = 1;
@@ -1223,12 +1164,10 @@ TEST_CASE("Integration: a window reparented before LWM maps it leaves management
 TEST_CASE("Integration: window requests queued behind a restart reach the successor", "[integration][restart][adoption]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto* c = conn.get();
     auto withdrawn = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, withdrawn);
-    REQUIRE(wait_for_active_window(conn, withdrawn, kTimeout));
+    REQUIRE(map_until_active(conn, withdrawn, kTimeout));
     stash(withdrawn);
     REQUIRE(is_hidden(conn, withdrawn));
     auto previous = wm_instance(conn);
@@ -1260,8 +1199,7 @@ TEST_CASE("Integration: window requests queued behind a restart reach the succes
 TEST_CASE("Integration: a withdrawal before LWM maps a window undoes LWM mapping it", "[integration][visibility]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto* c = conn.get();
     auto window = create_window(conn, 10, 10, 200, 150);
     // One read carries the map request and the ICCCM withdrawal of the still
@@ -1275,8 +1213,7 @@ TEST_CASE("Integration: a withdrawal before LWM maps a window undoes LWM mapping
     CHECK_FALSE(is_mapped(conn, window));
     CHECK(ipc_json("window list").at("windows").empty());
     // The application can map it again.
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     CHECK_FALSE(is_hidden(conn, window));
     destroy_window(conn, window);
 }
@@ -1284,12 +1221,10 @@ TEST_CASE("Integration: a withdrawal before LWM maps a window undoes LWM mapping
 TEST_CASE("Integration: a popup withdrawn before LWM maps it stays unmapped", "[integration][visibility]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto* c = conn.get();
     auto marker = create_window(conn, 300, 300, 100, 100);
-    map_window(conn, marker);
-    REQUIRE(wait_for_active_window(conn, marker, kTimeout));
+    REQUIRE(map_until_active(conn, marker, kTimeout));
     auto popup = create_window(conn, 10, 10, 200, 150);
     set_window_type(conn, popup, intern_atom(c, "_NET_WM_WINDOW_TYPE_POPUP_MENU"));
     // One read carries the map request and the withdrawal of the still unmapped popup.
@@ -1306,12 +1241,10 @@ TEST_CASE("Integration: a popup withdrawn before LWM maps it stays unmapped", "[
 TEST_CASE("Integration: LWM keeps no event selection on a window it no longer manages", "[integration][visibility]")
 {
     auto env = TestEnvironment::create();
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto* c = conn.get();
     auto marker = create_window(conn, 300, 300, 100, 100);
-    map_window(conn, marker);
-    REQUIRE(wait_for_active_window(conn, marker, kTimeout));
+    REQUIRE(map_until_active(conn, marker, kTimeout));
     auto others = [&](xcb_window_t window)
     {
         auto attributes = lwm::reply(xcb_get_window_attributes_reply(c, xcb_get_window_attributes(c, window), nullptr));
@@ -1319,8 +1252,7 @@ TEST_CASE("Integration: LWM keeps no event selection on a window it no longer ma
         return attributes->all_event_masks & ~attributes->your_event_mask;
     };
     auto window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     REQUIRE(others(window) != 0);
     xcb_unmap_window(c, window);
     xcb_flush(c);
@@ -1342,12 +1274,10 @@ TEST_CASE("Integration: LWM keeps no event selection on a window it no longer ma
 TEST_CASE("Integration: reparenting a hidden client keeps the position its new parent gives", "[integration][visibility]")
 {
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    REQUIRE(env);
-    auto& conn = env->conn;
+    auto& conn = env.conn;
     auto* c = conn.get();
     auto window = create_window(conn, 10, 10, 200, 150);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     ipc_ok("workspace switch 1");
     REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }, kTimeout));
     auto host = create_window(conn, 0, 0, 400, 300);

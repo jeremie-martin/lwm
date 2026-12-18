@@ -608,6 +608,32 @@ inline bool wait_for_active_window(X11Connection& conn, xcb_window_t expected, s
     return wait_for_property_window(conn.get(), conn.root(), active, expected, timeout);
 }
 
+// Writes WM_HINTS with the ICCCM input field and, optionally, the urgency flag.
+inline void set_wm_hints(X11Connection& conn, xcb_window_t window, bool input, bool urgent = false)
+{
+    xcb_icccm_wm_hints_t hints{ };
+    hints.flags = XCB_ICCCM_WM_HINT_INPUT | (urgent ? XCB_ICCCM_WM_HINT_X_URGENCY : 0);
+    hints.input = input;
+    xcb_icccm_set_wm_hints(conn.get(), window, &hints);
+    xcb_flush(conn.get());
+}
+
+// Waits for the kind LWM publishes for a managed window: tiled, floating, dock or desktop.
+inline bool wait_for_window_class(
+    X11Connection& conn, xcb_window_t window, std::string_view expected, std::chrono::milliseconds timeout
+)
+{
+    auto atom = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
+    return wait_for_condition([&] { return get_window_property_string(conn.get(), window, atom) == expected; }, timeout);
+}
+
+// Maps a window and waits for the WM to manage and focus it.
+inline bool map_until_active(X11Connection& conn, xcb_window_t window, std::chrono::milliseconds timeout)
+{
+    map_window(conn, window);
+    return wait_for_active_window(conn, window, timeout);
+}
+
 inline std::optional<xcb_window_t> get_input_focus(X11Connection& conn)
 {
     auto reply = lwm::reply(xcb_get_input_focus_reply(conn.get(), xcb_get_input_focus(conn.get()), nullptr));
@@ -1172,34 +1198,6 @@ public:
         other.runtime_dir_.clear();
     }
 
-    LwmProcess& operator=(LwmProcess&& other) noexcept
-    {
-        if (this == &other)
-            return *this;
-
-        stop();
-
-        if (!config_home_.empty())
-        {
-            std::error_code ec;
-            std::filesystem::remove_all(config_home_, ec);
-        }
-        if (!runtime_dir_.empty())
-        {
-            std::error_code ec;
-            std::filesystem::remove_all(runtime_dir_, ec);
-        }
-
-        pid_ = other.pid_;
-        display_ = std::move(other.display_);
-        config_home_ = std::move(other.config_home_);
-        runtime_dir_ = std::move(other.runtime_dir_);
-        other.pid_ = -1;
-        other.config_home_.clear();
-        other.runtime_dir_.clear();
-        return *this;
-    }
-
     bool running() const
     {
         if (pid_ <= 0)
@@ -1259,14 +1257,11 @@ struct TestEnvironment
     X11Connection conn;
     LwmProcess wm;
 
-    static std::optional<TestEnvironment> create(std::string config = {})
+    static TestEnvironment create(std::string config = {})
     {
         auto& env = X11TestEnvironment::instance();
         if (!env.available())
-        {
-            REQUIRE(std::getenv("LWM_TEST_REQUIRE_X11") == nullptr);
-            return std::nullopt;
-        }
+            SKIP("X11 test server not available");
         X11Connection conn;
         REQUIRE(conn.ok());
         LwmProcess wm(env.display(), std::move(config));

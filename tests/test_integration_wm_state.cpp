@@ -43,10 +43,8 @@ void send_wm_state_change(
 TEST_CASE("Integration: dock and desktop clients receive WM_STATE lifecycle", "[integration][wm_state][special]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
 
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_atom_t wm_state = intern_atom(conn.get(), "WM_STATE");
     xcb_atom_t dock_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DOCK");
     xcb_atom_t desktop_type = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DESKTOP");
@@ -87,16 +85,13 @@ TEST_CASE("Integration: dock and desktop clients receive WM_STATE lifecycle", "[
 TEST_CASE("Integration: above and below are mutually exclusive", "[integration][wm_state][above][below]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t state_above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
     xcb_atom_t state_below = intern_atom(conn.get(), "_NET_WM_STATE_BELOW");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     // Set above first
     send_wm_state_change(conn, w, 1, state_above);
@@ -118,16 +113,13 @@ TEST_CASE("Integration: above and below are mutually exclusive", "[integration][
 TEST_CASE("Integration: toggling above after below re-enables above", "[integration][wm_state][above][below]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t state_above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
     xcb_atom_t state_below = intern_atom(conn.get(), "_NET_WM_STATE_BELOW");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     send_wm_state_change(conn, w, 1, state_above);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w, state_above); }, kTimeout));
@@ -146,9 +138,7 @@ TEST_CASE("Integration: toggling above after below re-enables above", "[integrat
 TEST_CASE("Integration: initial above/below conflict is normalized", "[integration][wm_state][above][below]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t state_above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
@@ -159,8 +149,7 @@ TEST_CASE("Integration: initial above/below conflict is normalized", "[integrati
     xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, w, net_wm_state, XCB_ATOM_ATOM, 32, 2, initial_states);
     xcb_flush(conn.get());
 
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w, state_above); }, kTimeout));
     REQUIRE(wait_for_condition([&]() { return !has_state(conn, w, state_below); }, kTimeout));
@@ -175,15 +164,12 @@ TEST_CASE("Integration: initial above/below conflict is normalized", "[integrati
 TEST_CASE("Integration: _NET_WM_STATE remove above clears state", "[integration][wm_state][above]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t state_above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     send_wm_state_change(conn, w, 1, state_above);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w, state_above); }, kTimeout));
@@ -197,15 +183,12 @@ TEST_CASE("Integration: _NET_WM_STATE remove above clears state", "[integration]
 TEST_CASE("Integration: _NET_WM_STATE toggle cycles above", "[integration][wm_state][above]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t state_above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     // Toggle on
     send_wm_state_change(conn, w, 2, state_above);
@@ -225,15 +208,12 @@ TEST_CASE("Integration: _NET_WM_STATE toggle cycles above", "[integration][wm_st
 TEST_CASE("Integration: _NET_WM_STATE add skip_taskbar", "[integration][wm_state][skip_taskbar]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t skip_taskbar = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_TASKBAR");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     send_wm_state_change(conn, w, 1, skip_taskbar);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w, skip_taskbar); }, kTimeout));
@@ -247,15 +227,12 @@ TEST_CASE("Integration: _NET_WM_STATE add skip_taskbar", "[integration][wm_state
 TEST_CASE("Integration: _NET_WM_STATE add skip_pager", "[integration][wm_state][skip_pager]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t skip_pager = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_PAGER");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     send_wm_state_change(conn, w, 1, skip_pager);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w, skip_pager); }, kTimeout));
@@ -269,16 +246,13 @@ TEST_CASE("Integration: _NET_WM_STATE add skip_pager", "[integration][wm_state][
 TEST_CASE("Integration: _NET_WM_STATE add/remove maximized atoms", "[integration][wm_state][maximized]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t maximized_horz = intern_atom(conn.get(), "_NET_WM_STATE_MAXIMIZED_HORZ");
     xcb_atom_t maximized_vert = intern_atom(conn.get(), "_NET_WM_STATE_MAXIMIZED_VERT");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     send_wm_state_change(conn, w, 1, maximized_horz, maximized_vert);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w, maximized_horz); }, kTimeout));
@@ -298,20 +272,16 @@ TEST_CASE("Integration: _NET_WM_STATE add/remove maximized atoms", "[integration
 TEST_CASE("Integration: _NET_WM_STATE add demands_attention", "[integration][wm_state][demands_attention]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t demands_attn = intern_atom(conn.get(), "_NET_WM_STATE_DEMANDS_ATTENTION");
 
     // Create two windows so w1 is not active (demands_attention is often cleared on active window)
     xcb_window_t w1 = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w1);
-    REQUIRE(wait_for_active_window(conn, w1, kTimeout));
+    REQUIRE(map_until_active(conn, w1, kTimeout));
 
     xcb_window_t w2 = create_window(conn, 30, 30, 200, 200);
-    map_window(conn, w2);
-    REQUIRE(wait_for_active_window(conn, w2, kTimeout));
+    REQUIRE(map_until_active(conn, w2, kTimeout));
 
     // Set demands_attention on the non-active window
     send_wm_state_change(conn, w1, 1, demands_attn);
@@ -331,16 +301,13 @@ TEST_CASE("Integration: _NET_WM_STATE add demands_attention", "[integration][wm_
 TEST_CASE("Integration: _NET_WM_STATE add modal sets above", "[integration][wm_state][modal]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t state_modal = intern_atom(conn.get(), "_NET_WM_STATE_MODAL");
     xcb_atom_t state_above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     send_wm_state_change(conn, w, 1, state_modal);
     REQUIRE(wait_for_condition([&]() { return has_state(conn, w, state_modal); }, kTimeout));
@@ -362,16 +329,13 @@ TEST_CASE("Integration: _NET_WM_STATE add modal sets above", "[integration][wm_s
 TEST_CASE("Integration: _NET_WM_STATE handles two atoms in single message", "[integration][wm_state][multi]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
 
     xcb_atom_t skip_taskbar = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_TASKBAR");
     xcb_atom_t skip_pager = intern_atom(conn.get(), "_NET_WM_STATE_SKIP_PAGER");
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
-    map_window(conn, w);
-    REQUIRE(wait_for_active_window(conn, w, kTimeout));
+    REQUIRE(map_until_active(conn, w, kTimeout));
 
     // Add both skip_taskbar and skip_pager in a single message
     send_wm_state_change(conn, w, 1, skip_taskbar, skip_pager);
@@ -399,8 +363,7 @@ xcb_window_t create_requesting_client(X11Connection& conn)
     xcb_window_t window = create_window(conn, 10, 10, 200, 200);
     uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_STRUCTURE_NOTIFY;
     xcb_change_window_attributes(conn.get(), window, XCB_CW_EVENT_MASK, &events);
-    map_window(conn, window);
-    REQUIRE(wait_for_active_window(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window, kTimeout));
     return window;
 }
 
@@ -447,9 +410,7 @@ TEST_CASE(
 )
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_atom_t wm_state = intern_atom(conn.get(), "WM_STATE");
     xcb_atom_t change_state = intern_atom(conn.get(), "WM_CHANGE_STATE");
     xcb_window_t w = create_requesting_client(conn);
@@ -466,9 +427,7 @@ TEST_CASE(
 TEST_CASE("Integration: refused and unchanged _NET_WM_STATE requests are answered", "[integration][wm_state][answers]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_atom_t net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     xcb_atom_t hidden = intern_atom(conn.get(), "_NET_WM_STATE_HIDDEN");
     xcb_atom_t above = intern_atom(conn.get(), "_NET_WM_STATE_ABOVE");
@@ -491,9 +450,7 @@ TEST_CASE("Integration: refused and unchanged _NET_WM_STATE requests are answere
 TEST_CASE("Integration: refused geometry requests are acknowledged", "[integration][wm_state][answers]")
 {
     auto test_env = TestEnvironment::create();
-    if (!test_env)
-        SKIP("Test environment not available");
-    auto& conn = test_env->conn;
+    auto& conn = test_env.conn;
     xcb_atom_t moveresize = intern_atom(conn.get(), "_NET_MOVERESIZE_WINDOW");
     xcb_atom_t monitors = intern_atom(conn.get(), "_NET_WM_FULLSCREEN_MONITORS");
     xcb_atom_t fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
