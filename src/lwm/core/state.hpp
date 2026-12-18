@@ -25,10 +25,6 @@ public:
     using Clients = std::unordered_map<xcb_window_t, Client>;
     using Fixtures = std::unordered_map<xcb_window_t, Fixture>;
 
-    // Each monitor's fullscreen owner, or NONE. Derived for one read pass, never
-    // retained between operations.
-    using FullscreenOwners = std::vector<xcb_window_t>;
-
     // A pointer interaction. The shell holds the pointer grab while one exists.
     struct WindowDrag
     {
@@ -138,16 +134,13 @@ public:
     uint64_t next_recency() const { return next_recency_; }
     uint64_t next_claim() const { return next_claim_; }
     bool in_view(Client const& client) const;
-    FullscreenOwners fullscreen_owners() const;
-    bool visible(Client const& client) const;
-    // Hot loops share the fullscreen owners.
-    bool visible(Client const& client, FullscreenOwners const& fullscreen) const;
+    // The newest fullscreen claim in view on a monitor owns it; NONE when there is none.
+    xcb_window_t fullscreen_owner(size_t monitor) const;
     // Another window owns fullscreen here and this client is not its descendant.
-    bool suppressed(Client const& client) const;
-    bool suppressed(Client const& client, FullscreenOwners const& owners) const;
+    bool suppressed(Client const& client) const { return suppressed_by(client, fullscreen_owner(client.monitor)); }
+    bool visible(Client const& client) const { return in_view(client) && !suppressed(client); }
     static bool accepts_focus(Client const& client) { return client.accepts_input || client.supports_take_focus; }
-    bool focusable(Client const& client) const;
-    bool focusable(Client const& client, FullscreenOwners const& fullscreen) const;
+    bool focusable(Client const& client) const { return accepts_focus(client) && visible(client); }
     // Geometry: the model places frames; borders are drawn inside them.
     // A presentation is the X window rectangle and border inside a frame.
     struct Presentation
@@ -166,7 +159,7 @@ public:
         Client const* client;
         std::optional<Presentation> presentation;
     };
-    std::vector<Projected> project(FullscreenOwners const& fullscreen) const;
+    std::vector<Projected> project() const;
     // Clients and fixtures in registration order, for _NET_CLIENT_LIST.
     std::vector<xcb_window_t> registered_windows() const;
     Presentation presentation(Client const& client) const;
@@ -181,7 +174,7 @@ public:
     // Focus shows an iconic client and selects its workspace. Unknown clients and
     // clients without input or WM_TAKE_FOCUS are refused; NONE releases focus until a
     // later choice, which settling does not override.
-    void focus(xcb_window_t id, uint32_t time = 0, bool record_user_time = true);
+    void focus(xcb_window_t id, uint32_t time = 0);
     // Activation shows any client the same way and focuses it if it accepts focus;
     // otherwise focus stays with, or falls back to, a window on its monitor.
     void activate(xcb_window_t id, uint32_t time = 0);
@@ -193,15 +186,13 @@ public:
     // Outside drags, focus follows the pointer into visible clients; elsewhere
     // the pointer selects the monitor under it and releases focus there.
     void hover(xcb_window_t window, int16_t x, int16_t y);
+    // Automatic focus on a monitor: the current tile, sticky tiles, then floating
+    // clients by recency.
+    xcb_window_t fallback(size_t monitor) const;
     // Settle one operation: end a drag whose context changed, then resolve
     // eligibility, recency and user time for the final focus. input_time is the
-    // latest observed input timestamp. Publication reuses the same visibility.
-    struct Settlement
-    {
-        bool focus_requested;
-        FullscreenOwners fullscreen;
-    };
-    Settlement settle(uint32_t input_time = 0);
+    // latest observed input timestamp. Returns whether focus was requested.
+    bool settle(uint32_t input_time = 0);
 
     // Placement and mode
     // Moving the active client follows a shown destination or chooses replacement
@@ -218,7 +209,6 @@ public:
     // clients alone. Leaving floating also leaves maximize.
     void toggle_floating(xcb_window_t id);
     void geometry(xcb_window_t id, Geometry rectangle);
-    void swap_tiles(size_t monitor, size_t a, size_t b);
     // Swap the focused monitor's current tile with the eligible tile `offset`
     // positions away; monocle focuses it instead, since every slot is shared.
     void swap_tile(int offset);
@@ -393,12 +383,19 @@ private:
     // Views and geometry
     Layout layout() const { return { config_.appearance.padding, config_.layout }; }
     bool shows(size_t monitor, size_t workspace) const;
-    // Eligible tiles of the current workspace, then sticky tiles of others.
-    bool participates(Client const& tile, FullscreenOwners const& fullscreen) const
+    bool suppressed_by(Client const& client, xcb_window_t owner) const;
+    // Visibility on one monitor, resolving its fullscreen owner once.
+    auto visible_on(size_t monitor) const
     {
-        return !tile.fullscreen() && visible(tile, fullscreen);
+        return [this, monitor, owner = fullscreen_owner(monitor)](Client const& client)
+        { return client.monitor == monitor && in_view(client) && !suppressed_by(client, owner); };
     }
-    std::vector<xcb_window_t> tiled_participants(size_t monitor, FullscreenOwners const& fullscreen) const;
+    auto focusable_on(size_t monitor) const
+    {
+        return [visible = visible_on(monitor)](Client const& client) { return accepts_focus(client) && visible(client); };
+    }
+    // Eligible tiles of the current workspace, then sticky tiles of others.
+    std::vector<xcb_window_t> tiled_participants(size_t monitor) const;
     template <typename Eligible>
     std::vector<xcb_window_t> workspace_tiles(size_t monitor, size_t workspace, Eligible eligible) const;
     Geometry fullscreen_geometry(Client const& client) const;
@@ -413,6 +410,9 @@ private:
     void show(Client const& client);
     void select_focus(xcb_window_t id, uint32_t time = 0, bool record_user_time = true);
     void focus_fallback(size_t monitor, bool record_user_time = true);
+    // The eligible current tile: destination preference, then completed focus
+    // recency, with reverse membership order for tiles never focused.
+    xcb_window_t tile(size_t monitor) const;
 
     // Scratchpads
     auto* slot(this auto& self, std::string_view name)
@@ -439,7 +439,7 @@ private:
     };
     std::optional<GapClick> gap_click_; ///< The last gap click, for double clicks
     bool can_drag(xcb_window_t id) const;
-    bool drag_valid(FullscreenOwners const& fullscreen) const;
+    bool drag_valid() const;
     std::optional<Geometry> drag_preview(Client const& client) const;
 };
 

@@ -1,4 +1,3 @@
-#include "lwm/core/focus.hpp"
 #include "state_fixture.hpp"
 #include <catch2/catch_test_macros.hpp>
 
@@ -20,36 +19,36 @@ TEST_CASE(
     state.sticky(4, true);
     state.sticky(5, true);
     for (xcb_window_t id : { 2, 1, 3 }) test::focus(state, id);
-    REQUIRE(focus::fallback(state, 0) == 3);
+    REQUIRE(state.fallback(0) == 3);
     test::iconic(state, 3, true);
-    REQUIRE(focus::fallback(state, 0) == 1);
+    REQUIRE(state.fallback(0) == 1);
     test::iconic(state, 1, true);
-    REQUIRE(focus::fallback(state, 0) == 2);
+    REQUIRE(state.fallback(0) == 2);
     test::iconic(state, 2, true);
     // Sticky tiles follow reverse workspace order.
-    REQUIRE(focus::fallback(state, 0) == 5);
+    REQUIRE(state.fallback(0) == 5);
     state.erase(5);
-    REQUIRE(focus::fallback(state, 0) == 4);
+    REQUIRE(state.fallback(0) == 4);
     state.sticky(4, false);
     // Then the most recent visible floating client.
-    REQUIRE(focus::fallback(state, 0) == 7);
+    REQUIRE(state.fallback(0) == 7);
     test::focus(state, 6);
-    REQUIRE(focus::fallback(state, 0) == 6);
+    REQUIRE(state.fallback(0) == 6);
     test::iconic(state, 6, true);
     test::iconic(state, 7, true);
-    REQUIRE(focus::fallback(state, 0) == XCB_NONE);
+    REQUIRE(state.fallback(0) == XCB_NONE);
 }
 
 TEST_CASE("Automatic focus excludes clients that cannot hold focus", "[focus][policy]")
 {
     auto state = test::state(2);
     add(state, 1);
-    REQUIRE(focus::fallback(state, 0) == 1);
+    REQUIRE(state.fallback(0) == 1);
     SECTION("Iconic") { test::iconic(state, 1, true); }
     SECTION("Other monitor")
     {
         state.relocate(1, 1, 0).value();
-        REQUIRE(focus::fallback(state, 1) == 1);
+        REQUIRE(state.fallback(1) == 1);
     }
     SECTION("Hidden workspace") { state.relocate(1, 0, 1).value(); }
     SECTION("Neither input protocol") { state.focus_hints(1, false, false); }
@@ -57,13 +56,12 @@ TEST_CASE("Automatic focus excludes clients that cannot hold focus", "[focus][po
     {
         add(state, 2);
         state.fullscreen(2, true);
-        REQUIRE(focus::fallback(state, 0) == 2);
+        REQUIRE(state.fallback(0) == 2);
         state.focus_hints(2, false, false);
     }
-    auto fullscreen = state.fullscreen_owners();
-    CHECK(state.focusable(state.require(1), fullscreen) == (state.require(1).monitor == 1));
-    REQUIRE(focus::fallback(state, 0) == XCB_NONE);
-    REQUIRE(focus::cycle_target(focus::recent_order(state), state, 0, XCB_NONE, true) == XCB_NONE);
+    CHECK(state.focusable(state.require(1)) == (state.require(1).monitor == 1));
+    REQUIRE(state.fallback(0) == XCB_NONE);
+    REQUIRE_FALSE(state.cycle_focus(true));
 }
 
 TEST_CASE("Fullscreen transients and either input protocol keep focus eligibility", "[focus][policy]")
@@ -89,24 +87,27 @@ TEST_CASE("MRU traversal keeps its order but reads eligibility and lifetime live
     add(state, 3);
     add(state, 4);
     for (xcb_window_t id : { 1, 2, 3, 4 }) test::focus(state, id);
-    auto order = focus::recent_order(state);
-    REQUIRE(order == std::vector<xcb_window_t>{ 4, 3, 2, 1 });
-    xcb_window_t current = 4;
-    for (xcb_window_t expected : { 3, 2, 1, 4 })
+    auto cycle = [&](bool forward)
     {
-        current = focus::cycle_target(order, state, 0, current, true);
-        REQUIRE(current == expected);
-        test::focus(state, current);
-    }
-    REQUIRE(focus::cycle_target(order, state, 0, 4, false) == 1);
+        REQUIRE(state.cycle_focus(forward));
+        state.settle();
+        return state.active_window();
+    };
+    // Traversal keeps the order it started with, 4 3 2 1, while recency changes.
+    for (xcb_window_t expected : { 3, 2, 1, 4 }) REQUIRE(cycle(true) == expected);
+    REQUIRE(cycle(false) == 1);
+    REQUIRE(cycle(true) == 4);
     state.erase(3);
     test::iconic(state, 2, true);
-    REQUIRE(focus::cycle_target(order, state, 0, 4, true) == 1);
+    REQUIRE(cycle(true) == 1);
     test::iconic(state, 2, false);
-    REQUIRE(focus::cycle_target(order, state, 0, 4, true) == 2);
-    REQUIRE(focus::cycle_target(order, state, 0, 999, true) == 4);
-    REQUIRE(focus::cycle_target(order, state, 0, 999, false) == 1);
-    REQUIRE(focus::cycle_target({ }, state, 0, 4, false) == XCB_NONE);
+    REQUIRE(cycle(true) == 4);
+    REQUIRE(cycle(true) == 2);
+    // Without a current window, a new traversal starts at either end of recency.
+    test::focus(state, XCB_NONE);
+    REQUIRE(cycle(true) == 2);
+    test::focus(state, XCB_NONE);
+    REQUIRE(cycle(false) == 1);
 }
 
 TEST_CASE("Monitor index at point uses half-open monitor bounds", "[focus][monitor]")
@@ -131,12 +132,12 @@ TEST_CASE("Only completed focus contributes to recency", "[focus][state]")
     state.focus(1, 10);
     state.focus(2, 20);
     CHECK(state.require(1).mru_order == 0);
-    CHECK(state.settle().focus_requested);
+    CHECK(state.settle());
     CHECK(state.require(1).mru_order == 0);
     CHECK(state.require(1).user_time == 0);
     CHECK(state.require(2).mru_order == 1);
     CHECK(state.require(2).user_time == 20);
-    CHECK_FALSE(state.settle().focus_requested);
+    CHECK_FALSE(state.settle());
     CHECK(state.require(2).mru_order == 1);
 
     state.focus(3);
@@ -163,7 +164,7 @@ TEST_CASE("Activation owns restoration and placement and refuses ineligible clie
     CHECK(state.focused_monitor() == 1);
     CHECK(state.monitors()[1].current_workspace == 2);
     CHECK(state.active_window() == 2);
-    CHECK(state.settle().focus_requested);
+    CHECK(state.settle());
     CHECK(state.require(2).user_time == 42);
 
     SECTION("Unknown ID") { state.focus(99); }
@@ -235,7 +236,7 @@ TEST_CASE("Settling cancels an invalidated drag and repairs focus", "[focus][sta
     state.fullscreen(2, true);
     auto settled = state.settle();
     CHECK_FALSE(state.drag());
-    CHECK(settled.focus_requested);
+    CHECK(settled);
     CHECK(state.active_window() == 2);
 }
 
@@ -249,14 +250,14 @@ TEST_CASE("Tile destination preference does not manufacture focus history", "[fo
     state.switch_workspace(0, 0).value();
     state.relocate(2, 0, 1).value();
     state.switch_workspace(0, 1).value();
-    CHECK(focus::fallback(state, 0) == 2);
+    CHECK(state.fallback(0) == 2);
     CHECK(state.require(2).mru_order == 0);
     SECTION("An actual tiled focus supersedes the preference") { test::focus(state, 3); }
     SECTION("Removing the preferred client clears its preference") { state.erase(2); }
     SECTION("Minimizing the preferred client clears its preference") { test::iconic(state, 2, true); }
     CHECK(state.monitors()[0].current().preferred_tile == XCB_NONE);
     state.settle();
-    CHECK(focus::fallback(state, 0) == state.active_window());
+    CHECK(state.fallback(0) == state.active_window());
 }
 
 TEST_CASE("Focus history survives restart without a capacity or synthetic entries", "[focus][restart][state]")
@@ -274,13 +275,13 @@ TEST_CASE("Focus history survives restart without a capacity or synthetic entrie
     for (xcb_window_t id = 20; id > 0; --id) observed.push_back(test::observe(source.require(id)));
     restored.restore(*snapshot);
     restored.adopt(observed);
-    CHECK(focus::recent_order(restored) == focus::recent_order(source));
+    for (xcb_window_t id = 1; id <= 20; ++id) CHECK(restored.require(id).mru_order == source.require(id).mru_order);
     for (auto* state : { &source, &restored })
     {
         for (xcb_window_t id = 3; id <= 20; ++id) test::iconic(*state, id, true);
-        CHECK(focus::fallback(*state, 0) == 1);
+        CHECK(state->fallback(0) == 1);
         test::iconic(*state, 1, true);
-        CHECK(focus::fallback(*state, 0) == 2);
+        CHECK(state->fallback(0) == 2);
     }
 }
 

@@ -1,4 +1,3 @@
-#include "lwm/core/focus.hpp"
 #include "lwm/core/invariants.hpp"
 #include "state_fixture.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -115,8 +114,7 @@ TEST_CASE("Generated State operation sequences preserve model invariants", "[inv
                 trace.push_back("focus");
                 break;
             case 9:
-                if (auto const& ws = monitors[monitor].current().windows; ws.size() >= 2)
-                    state.swap_tiles(monitor, pick(ws.size()), pick(ws.size()));
+                state.swap_tile(static_cast<int>(pick(3)) - 1);
                 trace.push_back("swap");
                 break;
             case 10:

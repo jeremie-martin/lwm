@@ -3,7 +3,6 @@
 // the captured split's ratio.
 
 #include "state.hpp"
-#include "focus.hpp"
 #include "lwm/config/config.hpp"
 
 namespace lwm {
@@ -124,7 +123,7 @@ void State::begin_drag(Interaction const& interaction, int16_t x, int16_t y, uin
                     hit.hit,
                     working_area(monitor),
                     monitor.current().layout_strategy,
-                    tiled_participants(hit.monitor, fullscreen_owners()) };
+                    tiled_participants(hit.monitor) };
     drag_ = Drag{ drag, x, y, x, y, button };
 }
 
@@ -134,7 +133,7 @@ std::optional<State::SplitHit> State::split_at(int16_t x, int16_t y) const
     if (!index)
         return std::nullopt;
     auto const& monitor = monitors_[*index];
-    auto count = tiled_participants(*index, fullscreen_owners()).size();
+    auto count = tiled_participants(*index).size();
     auto hit = layout().hit_test(count, working_area(monitor), monitor.current(), x, y);
     return hit ? std::optional{ SplitHit{ *hit, *index } } : std::nullopt;
 }
@@ -174,12 +173,12 @@ void State::drag_to(int16_t x, int16_t y)
     ratio(resize.monitor, split.address, split.ratio + static_cast<double>(delta) / split.available_extent);
 }
 
-bool State::drag_valid(FullscreenOwners const& fullscreen) const
+bool State::drag_valid() const
 {
     if (auto const* window = std::get_if<WindowDrag>(&drag_->operation))
     {
         auto const* client = find(window->window);
-        return client && client->tiled() == window->tiled && visible(*client, fullscreen) && !client->fullscreen()
+        return client && client->tiled() == window->tiled && visible(*client) && !client->fullscreen()
             && !presents_maximized(*client) && client->monitor == window->monitor && client->workspace == window->workspace;
     }
     auto const& split = std::get<SplitDrag>(drag_->operation);
@@ -188,7 +187,7 @@ bool State::drag_valid(FullscreenOwners const& fullscreen) const
     auto const& monitor = monitors_[split.monitor];
     return monitor.current_workspace == split.workspace && working_area(monitor) == split.area
         && monitor.current().layout_strategy == split.strategy
-        && tiled_participants(split.monitor, fullscreen) == split.participants;
+        && tiled_participants(split.monitor) == split.participants;
 }
 
 void State::end_drag(bool commit)
@@ -207,7 +206,7 @@ void State::end_drag(bool commit)
     auto target = monitor_at(monitors_, drag.last_x, drag.last_y).value_or(client->monitor);
     auto const& monitor = monitors_[target];
     auto const& workspace = monitor.current();
-    auto participants = tiled_participants(target, fullscreen_owners());
+    auto participants = tiled_participants(target);
     std::erase(participants, client->id);
     auto area = working_area(monitor);
     size_t slot = layout().drop_target_index(participants.size() + 1, area, workspace, drag.last_x, drag.last_y);

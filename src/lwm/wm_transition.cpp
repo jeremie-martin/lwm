@@ -20,14 +20,14 @@ void WindowManager::complete_transition()
         return;
 
     // Inputs and domain resolution; State may still change.
-    auto [focus_request, fullscreen] = state_.settle(last_input_time_);
+    bool focus_request = state_.settle(last_input_time_);
     bool released = !state_.drag() && release_pointer();
     // Root properties derive from State alone; obligations without a revision leave them.
     bool revised = std::exchange(published_revision_, state_.revision()) != state_.revision();
 
     // Publication reads a frozen model.
     state_.freeze();
-    auto clients = state_.project(fullscreen);
+    auto clients = state_.project();
     bool moved = publish_clients(clients, owed.configure);
     if (focus_request)
     {

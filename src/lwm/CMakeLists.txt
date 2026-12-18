@@ -12,7 +12,6 @@ add_library(liblwm STATIC
     core/stacking.cpp
     core/state.cpp
     core/geometry.cpp
-    core/focus.cpp
     core/command.cpp
     core/restart.cpp
     core/window_rules.cpp

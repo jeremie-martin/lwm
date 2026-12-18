@@ -10,7 +10,7 @@ namespace lwm {
 // Before X is released, hidden clients move back to the rectangle they would have if shown.
 void WindowManager::restore_clients()
 {
-    auto clients = state_.project(state_.fullscreen_owners());
+    auto clients = state_.project();
     for (auto& [client, presentation] : clients)
         if (!presentation)
             presentation = state_.presentation(*client);

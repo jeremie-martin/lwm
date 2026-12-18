@@ -24,23 +24,26 @@ std::vector<xcb_window_t> State::workspace_tiles(size_t monitor, size_t workspac
     return windows;
 }
 
-std::vector<xcb_window_t> State::tiled_participants(size_t monitor, FullscreenOwners const& fullscreen) const
+std::vector<xcb_window_t> State::tiled_participants(size_t monitor) const
 {
+    auto visible = visible_on(monitor);
     return workspace_tiles(
         monitor,
         monitors_[monitor].current_workspace,
-        [&](Client const& client) { return participates(client, fullscreen); }
+        [&](Client const& client) { return !client.fullscreen() && visible(client); }
     );
 }
 
-std::vector<State::Projected> State::project(FullscreenOwners const& fullscreen) const
+std::vector<State::Projected> State::project() const
 {
     std::vector<Projected> result;
     result.reserve(clients_.size());
+    std::vector<decltype(visible_on(0))> visible;
     for (size_t m = 0; m < monitors_.size(); ++m)
     {
         auto const& monitor = monitors_[m];
-        auto windows = tiled_participants(m, fullscreen);
+        visible.push_back(visible_on(m));
+        auto windows = tiled_participants(m);
         auto slots = layout().arrange(windows.size(), working_area(monitor), monitor.current());
         for (size_t i = 0; i < windows.size(); ++i)
         {
@@ -48,9 +51,9 @@ std::vector<State::Projected> State::project(FullscreenOwners const& fullscreen)
             result.push_back({ &client, presentation(client, drag_preview(client).value_or(slots[i])) });
         }
     }
-    for (auto const& [id, client] : clients_)
+    for (auto const& client : clients_ | std::views::values)
     {
-        if (!visible(client, fullscreen))
+        if (!visible[client.monitor](client))
             result.push_back({ &client, std::nullopt });
         else if (client.fullscreen() || floating_mode(client))
             result.push_back({ &client, presentation(client) });
@@ -97,23 +100,10 @@ Geometry State::normal_geometry(Client const& client) const
         return floating->geometry;
     auto const& monitor = monitors_[client.monitor];
     auto workspace = client.sticky ? monitor.current_workspace : client.workspace;
-    // A hidden tile takes the slot it would occupy without fullscreen
-    // occlusion. Skip the visible layout entirely when it cannot participate.
-    auto participants = [&]
-    {
-        if (!client.fullscreen() && in_view(client))
-        {
-            auto fullscreen = fullscreen_owners();
-            if (!suppressed(client, fullscreen))
-                return tiled_participants(client.monitor, fullscreen);
-        }
-        return workspace_tiles(
-            client.monitor,
-            workspace,
-            [&](Client const& tile) { return !tile.iconic || tile.id == client.id; }
-        );
-    };
-    auto windows = participants();
+    // A hidden tile takes the slot it would occupy without fullscreen occlusion.
+    auto windows = !client.fullscreen() && visible(client)
+        ? tiled_participants(client.monitor)
+        : workspace_tiles(client.monitor, workspace, [&](Client const& tile) { return !tile.iconic || tile.id == client.id; });
     auto position = std::ranges::find(windows, client.id);
     assert(position != windows.end());
     auto slots = layout().arrange(windows.size(), working_area(monitor), monitor.workspaces[workspace]);

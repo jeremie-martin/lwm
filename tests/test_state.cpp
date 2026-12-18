@@ -223,7 +223,7 @@ TEST_CASE("The most recent fullscreen claim in view owns its monitor", "[state][
     add_floating(state, 4);
     state.fullscreen(1, true);
     state.fullscreen(2, true);
-    CHECK(state.fullscreen_owners().at(0) == 2);
+    CHECK(state.fullscreen_owner(0) == 2);
     CHECK_FALSE(state.visible(state.require(1)));
     CHECK_FALSE(state.visible(state.require(3)));
     // A direct transient of the owner stays visible.
@@ -231,17 +231,17 @@ TEST_CASE("The most recent fullscreen claim in view owns its monitor", "[state][
     CHECK(state.visible(state.require(4)));
     // Re-entering fullscreen or restoring a minimized fullscreen client reclaims.
     state.request_fullscreen(1);
-    CHECK(state.fullscreen_owners().at(0) == 1);
+    CHECK(state.fullscreen_owner(0) == 1);
     test::iconic(state, 2, true);
     test::iconic(state, 2, false);
-    CHECK(state.fullscreen_owners().at(0) == 2);
+    CHECK(state.fullscreen_owner(0) == 2);
     test::iconic(state, 2, true);
-    CHECK(state.fullscreen_owners().at(0) == 1);
+    CHECK(state.fullscreen_owner(0) == 1);
     state.relocate(1, 0, 1).value();
-    CHECK(state.fullscreen_owners().at(0) == XCB_NONE);
+    CHECK(state.fullscreen_owner(0) == XCB_NONE);
     state.sticky(1, true);
-    CHECK(state.fullscreen_owners().at(0) == 1);
-    CHECK(state.fullscreen_owners() == std::vector<xcb_window_t>{ 1, XCB_NONE });
+    CHECK(state.fullscreen_owner(0) == 1);
+    CHECK(state.fullscreen_owner(1) == XCB_NONE);
     // Fullscreen supersedes maximize.
     state.maximize(3, true, true);
     state.fullscreen(3, true);
@@ -344,14 +344,12 @@ TEST_CASE(
     for (xcb_window_t id = 2; id <= count; ++id) state.transient(id, id - 1);
     state.fullscreen(1, true);
     auto revision = state.revision();
-    auto fullscreen = state.fullscreen_owners();
-    for (auto const& [id, client] : state.clients()) CHECK(state.visible(client, fullscreen));
+    for (auto const& [id, client] : state.clients()) CHECK(state.visible(client));
     CHECK(state.revision() == revision);
 
     // A long cycle with no route to the owner grants no exemption.
     state.transient(2, count);
-    fullscreen = state.fullscreen_owners();
-    for (auto const& [id, client] : state.clients()) CHECK(state.visible(client, fullscreen) == (id == 1));
+    for (auto const& [id, client] : state.clients()) CHECK(state.visible(client) == (id == 1));
 }
 
 TEST_CASE("Fullscreen assignments preserve history while requests renew it", "[state][fullscreen]")
@@ -373,7 +371,7 @@ TEST_CASE("Fullscreen assignments preserve history while requests renew it", "[s
     state.fullscreen(1, true);
     CHECK(claims() == before);
     CHECK(state.revision() == revision);
-    CHECK_FALSE(state.settle().focus_requested);
+    CHECK_FALSE(state.settle());
 
     state.request_fullscreen(1);
     CHECK(claims().first > claims().second);
@@ -384,19 +382,19 @@ TEST_CASE("Fullscreen assignments preserve history while requests renew it", "[s
     // A request changes priority, not placement or hiding.
     state.switch_workspace(0, 0).value();
     if (state.require(1).iconic)
-        CHECK(state.fullscreen_owners().at(0) == 2);
+        CHECK(state.fullscreen_owner(0) == 2);
     test::iconic(state, 1, false);
-    CHECK(state.fullscreen_owners().at(0) == 1);
+    CHECK(state.fullscreen_owner(0) == 1);
 
     state.fullscreen(1, false);
-    CHECK(state.fullscreen_owners().at(0) == 2);
+    CHECK(state.fullscreen_owner(0) == 2);
     state.settle();
     revision = state.revision();
     state.fullscreen(1, false);
     CHECK(state.revision() == revision);
-    CHECK_FALSE(state.settle().focus_requested);
+    CHECK_FALSE(state.settle());
     state.fullscreen(1, true);
-    CHECK(state.fullscreen_owners().at(0) == 1);
+    CHECK(state.fullscreen_owner(0) == 1);
 }
 
 TEST_CASE("Fullscreen admission establishes priority and excludes maximize", "[state][fullscreen]")
@@ -408,7 +406,7 @@ TEST_CASE("Fullscreen admission establishes priority and excludes maximize", "[s
     for (auto atom : { WindowState::Fullscreen, WindowState::MaximizedHorz, WindowState::MaximizedVert })
         window.states.set(atom);
     state.admit(window);
-    CHECK(state.fullscreen_owners().at(0) == 2);
+    CHECK(state.fullscreen_owner(0) == 2);
     CHECK_FALSE(state.require(2).maximized_horz);
     CHECK_FALSE(state.require(2).maximized_vert);
     // Applying an initial rule does not add a second claim for admission.
@@ -417,7 +415,7 @@ TEST_CASE("Fullscreen admission establishes priority and excludes maximize", "[s
     CHECK(state.revision() == revision);
     state.fullscreen(2, false);
     CHECK_FALSE(state.require(2).fullscreen());
-    CHECK(state.fullscreen_owners().at(0) == 1);
+    CHECK(state.fullscreen_owner(0) == 1);
 }
 
 TEST_CASE("Scratchpad names and the pool are the only membership records", "[state][scratchpad]")
@@ -467,7 +465,7 @@ TEST_CASE("Geometry derivation does not mutate the domain", "[state]")
     add(state, 1);
     auto revision = state.revision();
     state.freeze();
-    state.project(state.fullscreen_owners());
+    state.project();
     state.normal_geometry(state.require(1));
     state.thaw();
     CHECK(state.revision() == revision);
@@ -531,7 +529,7 @@ TEST_CASE("Tile geometry is a current projection independent of publication", "[
     SECTION("Fullscreen") { state.fullscreen(2, true); }
     SECTION("Shown")
     {
-        auto clients = state.project(state.fullscreen_owners());
+        auto clients = state.project();
         REQUIRE(clients.size() == 3);
         CHECK(clients[1].client->id == 2);
         CHECK(shown(clients[1]) == std::optional{ expected });
@@ -584,7 +582,7 @@ TEST_CASE("Every presentation reconstructs its allocated frame even with oversiz
     test::outputs(state, { { "M0", { 0, 0, 12, 3 } } });
     test::configure(state, [](Config& config) { config.appearance.padding = 0; });
     for (xcb_window_t id : { 2, 3, 4, 5 }) add(state, id);
-    for (auto const& projected : state.project(state.fullscreen_owners()))
+    for (auto const& projected : state.project())
     {
         REQUIRE(projected.presentation);
         auto [window, border] = *projected.presentation;
@@ -691,7 +689,7 @@ TEST_CASE("A projection contains every client once with its final visible rectan
         state.geometry(2, { 10, 10, 200, 100 });
     }
     state.freeze();
-    auto clients = state.project(state.fullscreen_owners());
+    auto clients = state.project();
     state.thaw();
     std::vector<xcb_window_t> order;
     for (auto const& projected : clients)
@@ -884,7 +882,7 @@ TEST_CASE("Adoption bounds malformed transient chains without losing membership"
         state.settle();
         CHECK(state.clients().size() == 2);
         CHECK_FALSE(invariants::validate(state));
-        CHECK(state.project(state.fullscreen_owners()).size() == 2);
+        CHECK(state.project().size() == 2);
     }
 }
 
@@ -964,7 +962,7 @@ TEST_CASE("Reload with fewer workspaces folds clients, claims and focus into the
     REQUIRE(state.monitors()[0].workspaces.size() == 1);
     for (xcb_window_t id : { 1, 2, 3, 4 }) CHECK(state.require(id).workspace == 0);
     CHECK(state.monitors()[0].current_workspace == 0);
-    CHECK(state.fullscreen_owners().at(0) == 4);
+    CHECK(state.fullscreen_owner(0) == 4);
     CHECK(state.active_window() == 4);
     CHECK_FALSE(invariants::validate(state));
 }

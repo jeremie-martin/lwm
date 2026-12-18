@@ -5,7 +5,6 @@
 #include "state.hpp"
 #include "classification.hpp"
 #include "floating.hpp"
-#include "focus.hpp"
 #include "log.hpp"
 #include "window_rules.hpp"
 #include <algorithm>

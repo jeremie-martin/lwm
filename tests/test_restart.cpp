@@ -142,7 +142,7 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
     add(source, 2);
     add(source, 3);
     add_floating(source, 4, 1, 2);
-    source.swap_tiles(0, 0, 2);
+    source.relocate(3, 0, 0, State::RelocationGeometry::Preserve, 0).value();
     source.layout(0, LayoutStrategy::Monocle);
     source.ratio(0, SplitAddress{ 0 }, 0.3);
     source.switch_workspace(1, 2).value();
@@ -216,15 +216,15 @@ TEST_CASE("Restart restores claim history independently of focus and adoption or
     {
         target.restore(snapshot);
         target.adopt(observed);
-        CHECK(target.fullscreen_owners().at(0) == XCB_NONE);
+        CHECK(target.fullscreen_owner(0) == XCB_NONE);
         target.switch_workspace(0, 0).value();
-        CHECK(target.fullscreen_owners().at(0) == 1);
+        CHECK(target.fullscreen_owner(0) == 1);
         target.fullscreen(1, false);
-        CHECK(target.fullscreen_owners().at(0) == 2);
+        CHECK(target.fullscreen_owner(0) == 2);
         test::iconic(target, 3, false);
-        CHECK(target.fullscreen_owners().at(0) == 3);
+        CHECK(target.fullscreen_owner(0) == 3);
         target.request_fullscreen(2);
-        CHECK(target.fullscreen_owners().at(0) == 2);
+        CHECK(target.fullscreen_owner(0) == 2);
     }
     SECTION("missing clients are skipped and new arrivals retain newer claims")
     {
@@ -238,11 +238,11 @@ TEST_CASE("Restart restores claim history independently of focus and adoption or
         add(target, 4);
         target.fullscreen(4, true);
         target.switch_workspace(0, 0).value();
-        CHECK(target.fullscreen_owners().at(0) == 4);
+        CHECK(target.fullscreen_owner(0) == 4);
         target.fullscreen(4, false);
-        CHECK(target.fullscreen_owners().at(0) == 2);
+        CHECK(target.fullscreen_owner(0) == 2);
         target.fullscreen(2, false);
-        CHECK(target.fullscreen_owners().at(0) == XCB_NONE);
+        CHECK(target.fullscreen_owner(0) == XCB_NONE);
     }
 }
 
@@ -485,7 +485,7 @@ TEST_CASE("Admission preserves shared registration ranks independently of scan o
     add(source, 3);
     source.insert_fixture(4, WindowRole::Desktop);
     test::focus(source, 1);
-    source.swap_tiles(0, 0, 1);
+    source.relocate(3, 0, 0, State::RelocationGeometry::Preserve, 0).value();
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
     REQUIRE(saved_client(*snapshot, 3).order == 2);
@@ -687,13 +687,13 @@ TEST_CASE("Graph restoration separates saved intent from live observations and n
     {
         target.restore(snapshot);
         target.adopt({ first, newcomer, saved, pinned });
-        CHECK(target.fullscreen_owners().at(0) == 2);
+        CHECK(target.fullscreen_owner(0) == 2);
     }
     SECTION("Saved client requested fullscreen before the newcomer")
     {
         target.restore(snapshot);
         target.adopt({ first, saved, newcomer, pinned });
-        CHECK(target.fullscreen_owners().at(0) == 4);
+        CHECK(target.fullscreen_owner(0) == 4);
     }
     auto const& restored = target.require(2);
     CHECK(restored.monitor == 0);
@@ -834,13 +834,13 @@ TEST_CASE("Restart ranks leave room for adoption and subsequent interactions", "
     target.restore(*accepted);
     target.adopt({ old, newcomer });
     target.settle();
-    CHECK(target.fullscreen_owners() == std::vector<xcb_window_t>{ 2 });
+    CHECK(target.fullscreen_owner(0) == 2);
     CHECK(target.require(2).order > target.require(1).order);
     CHECK(target.require(2).mru_order > target.require(1).mru_order);
     target.request_fullscreen(1);
     target.focus(1);
     target.settle();
-    CHECK(target.fullscreen_owners() == std::vector<xcb_window_t>{ 1 });
+    CHECK(target.fullscreen_owner(0) == 1);
     CHECK_FALSE(invariants::validate(target));
 }
 
