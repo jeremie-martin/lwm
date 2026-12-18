@@ -257,9 +257,10 @@ TEST_CASE("Integration: mirrored urgency refreshes panels without changing the c
     REQUIRE(send_ipc_command(attention) == "ok");
     CHECK(notifications() == 0);
 
-    // Restoring a withdrawn mirror also refreshes panels, without changing intent.
+    // Restoring a withdrawn mirror also refreshes panels, without changing intent. A
+    // query orders after the hint change without touching state, as a title would.
     set_wm_hints(conn, first, true);
-    observe_title_after_events(conn, first);
+    REQUIRE(send_ipc_command("version"));
     CHECK(notifications() == 1);
     CHECK(has_wm_hints_urgency(conn, first));
 

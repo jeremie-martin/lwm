@@ -300,6 +300,11 @@ TEST_CASE("Integration: refused and unchanged _NET_WM_STATE requests are answere
     request_state(conn, w, StateAction::add, "_NET_WM_STATE_ABOVE");
     CHECK(answers(conn, w, net_wm_state).properties == 1);
     CHECK(has_state(conn, w, "_NET_WM_STATE_ABOVE"));
+
+    // An action EWMH does not define changes nothing but is answered too.
+    request_state(conn, w, static_cast<StateAction>(3), "_NET_WM_STATE_ABOVE");
+    CHECK(answers(conn, w, net_wm_state).properties == 1);
+    CHECK(has_state(conn, w, "_NET_WM_STATE_ABOVE"));
 }
 
 TEST_CASE("Integration: refused geometry requests are acknowledged", "[integration][wm_state][answers]")
