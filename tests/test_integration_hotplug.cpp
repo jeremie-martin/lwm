@@ -30,24 +30,53 @@ struct RestoreOutputs
         );
     }
 };
+void require_xorg()
+{
+    auto* server = std::getenv("LWM_TEST_XSERVER");
+    if (!server || std::strcmp(server, "Xorg") != 0)
+        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+}
+size_t monitor_count() { return ipc_json("workspace list")["monitors"].size(); }
+// Connects DUMMY1, by default right of DUMMY0, and waits until LWM manages both outputs.
+void add_second_output(LwmProcess const& wm, std::vector<std::string> placement = { "--right-of", "DUMMY0" })
+{
+    randr({ "--addmode", "DUMMY1", "1280x720" });
+    std::vector<std::string> output{ "--output", "DUMMY1", "--mode", "1280x720" };
+    output.insert(output.end(), placement.begin(), placement.end());
+    randr(output);
+    bool two_outputs = wait_for_condition([] { return monitor_count() == 2; }, timeout);
+    INFO(ipc_json("workspace list").dump());
+    INFO(wm.diagnostics());
+    auto outputs = run_command("/usr/bin/xrandr", { "--query" });
+    INFO((outputs ? outputs->stdout_text : "xrandr failed"));
+    REQUIRE(two_outputs);
+}
+// The `window list` entry of `window`, or null.
+nlohmann::json window_entry(xcb_window_t window)
+{
+    for (auto const& entry : ipc_json("window list")["windows"])
+        if (entry["id"] == window)
+            return entry;
+    return { };
+}
 }
 TEST_CASE("Integration: missing RandR monitor replies fall back to the root", "[integration][hotplug]")
 {
-    auto& server = X11TestEnvironment::instance();
-    if (!server.available())
-        SKIP("X11 unavailable");
-    X11Connection conn;
-    REQUIRE(conn.ok());
-    LwmProcess wm(server.display(), "[appearance]\npadding = 0\nborder_width = 0\n", {}, -1,
-                  LWM_OBSERVATION_PROBE_PATH, { { "LWM_TEST_MISSING_MONITORS", "1" } });
-    REQUIRE(wait_for_wm_ready(conn, timeout));
+    auto conn = connect_display();
+    auto wm = start_wm(
+        conn,
+        "[appearance]\npadding = 0\nborder_width = 0\n",
+        { },
+        -1,
+        LWM_OBSERVATION_PROBE_PATH,
+        { { "LWM_TEST_MISSING_MONITORS", "1" } }
+    );
     auto monitors = ipc_json("workspace list")["monitors"];
     REQUIRE(monitors.size() == 1);
     CHECK(monitors[0]["name"] == "default");
     auto window = create_window(conn, 10, 10, 80, 60);
     REQUIRE(map_until_active(conn, window, timeout));
     CHECK(require_window_geometry(conn, window) == require_window_geometry(conn, conn.root()));
-    destroy_window(conn, window);
 }
 
 // Runs on any server: a monitor is whatever RandR reports, not an output.
@@ -86,7 +115,6 @@ TEST_CASE("Integration: monitors defined with xrandr --setmonitor split one outp
     randr({ "--delmonitor", "right" });
     REQUIRE(wait_for_condition([&] { return names() == initial; }, timeout));
     CHECK(require_window_geometry(conn, window).width > root.width / 2);
-    destroy_window(conn, window);
 }
 
 TEST_CASE(
@@ -94,9 +122,7 @@ TEST_CASE(
     "[integration][multioutput][.multioutput]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     auto env = TestEnvironment::create(R"(
 [workspaces]
 names = ["1", "2"]
@@ -113,15 +139,8 @@ apply = { floating = true, monitor = "DUMMY1" }
     set_window_type(conn, desktop, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DESKTOP"));
     map_window(conn, dock);
     map_window(conn, desktop);
-    auto classification = intern_atom(conn.get(), "_LWM_WINDOW_CLASS");
-    REQUIRE(wait_for_condition(
-        [&]
-        {
-            return get_window_property_string(conn.get(), dock, classification) == "dock"
-                && get_window_property_string(conn.get(), desktop, classification) == "desktop";
-        },
-        timeout
-    ));
+    REQUIRE(wait_for_window_class(conn, dock, "dock", timeout));
+    REQUIRE(wait_for_window_class(conn, desktop, "desktop", timeout));
     auto check_external_geometry = [&]
     {
         CHECK(require_window_geometry(conn, dock).width == 500);
@@ -138,15 +157,7 @@ apply = { floating = true, monitor = "DUMMY1" }
     ipc_ok("workspace switch 1");
     ipc_ok("layout set monocle");
 
-    randr({ "--addmode", "DUMMY1", "1280x720" });
-    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
-    bool two_outputs =
-        wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout);
-    INFO(ipc_json("workspace list").dump());
-    INFO(env.wm.diagnostics());
-    auto outputs = run_command("/usr/bin/xrandr", { "--query" });
-    INFO((outputs ? outputs->stdout_text : "xrandr failed"));
-    REQUIRE(two_outputs);
+    add_second_output(env.wm);
     check_external_geometry();
     auto workspaces = ipc_json("workspace list");
     CHECK(workspaces["monitors"][0]["current_workspace"] == 1);
@@ -159,57 +170,25 @@ apply = { floating = true, monitor = "DUMMY1" }
     auto floating = create_window(conn, 1300, 20, 250, 180);
     set_window_wm_class(conn, floating, "floating", "FloatingOutput");
     map_window(conn, floating);
-    auto monitor_for = [&](xcb_window_t id) -> int
-    {
-        auto windows = ipc_json("window list");
-        if (windows.contains("windows"))
-            for (auto const& window : windows["windows"])
-                if (window["id"] == id)
-                    return window["monitor"].get<int>();
-        return -1;
-    };
+    auto monitor_for = [](xcb_window_t id) { return window_entry(id)["monitor"]; };
     REQUIRE(wait_for_condition([&] { return monitor_for(floating) == 1; }, timeout));
     randr({ "--output", "DUMMY1", "--pos", "0x0", "--output", "DUMMY0", "--pos", "1280x0" });
     REQUIRE(wait_for_condition([&] { return monitor_for(a) == 1 && monitor_for(floating) == 0; }, timeout));
     CHECK(require_window_geometry(conn, a).width == original_width);
     check_external_geometry();
     ipc_ok("window focus " + std::to_string(a));
-    auto state = intern_atom(conn.get(), "_NET_WM_STATE");
-    auto fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
-    xcb_client_message_event_t event{};
-    event.response_type = XCB_CLIENT_MESSAGE;
-    event.window = a;
-    event.type = state;
-    event.format = 32;
-    event.data.data32[0] = 1;
-    event.data.data32[1] = fullscreen;
-    xcb_send_event(
-        conn.get(),
-        false,
-        conn.root(),
-        XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
-        reinterpret_cast<char*>(&event)
-    );
-    xcb_flush(conn.get());
+    request_state(conn, a, StateAction::add, "_NET_WM_STATE_FULLSCREEN");
     REQUIRE(wait_for_condition([&] { return require_window_geometry(conn, a).width == 1280; }, timeout));
     randr({ "--output", "DUMMY0", "--off" });
-    REQUIRE(wait_for_condition(
-        [&] { return ipc_json("workspace list")["monitors"].size() == 1 && monitor_for(a) == 0; },
-        timeout
-    ));
+    REQUIRE(wait_for_condition([&] { return monitor_count() == 1 && monitor_for(a) == 0; }, timeout));
     REQUIRE(wait_for_active_window(conn, a, timeout));
     CHECK(require_window_geometry(conn, a).width == 1280);
     check_external_geometry();
     randr({ "--output", "DUMMY0", "--mode", "1280x720", "--right-of", "DUMMY1" });
-    REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
+    REQUIRE(wait_for_condition([] { return monitor_count() == 2; }, timeout));
     CHECK(monitor_for(a) == 0); // Returning outputs do not reclaim relocated clients.
     CHECK(monitor_for(floating) == 0);
     check_external_geometry();
-    destroy_window(conn, floating);
-    destroy_window(conn, b);
-    destroy_window(conn, a);
-    destroy_window(conn, dock);
-    destroy_window(conn, desktop);
 }
 
 TEST_CASE(
@@ -217,9 +196,7 @@ TEST_CASE(
     "[integration][multioutput][.multioutput]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     auto env = TestEnvironment::create(R"(
 [workspaces]
 names = ["1", "2"]
@@ -231,15 +208,7 @@ warp_cursor_on_monitor_change = false
 )");
     RestoreOutputs restore;
     auto& conn = env.conn;
-    randr({ "--addmode", "DUMMY1", "1280x720" });
-    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
-    auto two_outputs =
-        wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout);
-    INFO(ipc_json("workspace list").dump());
-    INFO(env.wm.diagnostics());
-    auto outputs = run_command("/usr/bin/xrandr", { "--query" });
-    INFO((outputs ? outputs->stdout_text : "xrandr failed"));
-    REQUIRE(two_outputs);
+    add_second_output(env.wm);
     for (bool floating : { false, true })
     {
         CAPTURE(floating);
@@ -247,14 +216,7 @@ warp_cursor_on_monitor_change = false
         if (floating)
             set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
         REQUIRE(map_until_active(conn, window, timeout));
-        auto location = [&]() -> nlohmann::json
-        {
-            auto snapshot = ipc_json("window list");
-            for (auto const& client : snapshot["windows"])
-                if (client["id"] == window)
-                    return client;
-            return { };
-        };
+        auto location = [&] { return window_entry(window); };
         auto before = require_window_geometry(conn, window);
         auto source = location()["monitor"].get<size_t>();
         auto destination = 1 - source;
@@ -293,19 +255,14 @@ TEST_CASE(
     "[integration][multioutput][.multioutput]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\"]\n");
     REQUIRE(X11TestEnvironment::instance().owns_display());
     RestoreOutputs restore;
-    randr({ "--addmode", "DUMMY1", "1280x720" });
-    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--pos", "1280x0" });
+    add_second_output(env.wm, { "--pos", "1280x0" });
     auto& conn = env.conn;
-    REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
     auto workarea = intern_atom(conn.get(), "_NET_WORKAREA");
     auto partial = intern_atom(conn.get(), "_NET_WM_STRUT_PARTIAL");
-    auto legacy = intern_atom(conn.get(), "_NET_WM_STRUT");
     auto check = [&](std::vector<uint32_t> expected)
     {
         REQUIRE(wait_for_condition(
@@ -321,7 +278,7 @@ TEST_CASE(
     auto dock = create_window(conn, 0, 0, 100, 40);
     set_window_type(conn, dock, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DOCK"));
     uint32_t old[] = { 0, 0, 25, 0 };
-    xcb_change_property(conn.get(), XCB_PROP_MODE_REPLACE, dock, legacy, XCB_ATOM_CARDINAL, 32, 4, old);
+    set_property(conn, dock, "_NET_WM_STRUT", XCB_ATOM_CARDINAL, old);
     uint32_t values[] = { 0, 0, 40, 0, 0, 0, 0, 0, 1280, 2559, 0, 0 };
     auto publish = [&](uint8_t format, uint32_t count)
     {
@@ -342,8 +299,7 @@ TEST_CASE(
     // A malformed partial property falls back to the legacy edge-wide reservation.
     publish(8, 48);
     check({ 0, 25, 1280, 695, 1280, 25, 1280, 695 });
-    xcb_destroy_window(conn.get(), dock);
-    xcb_flush(conn.get());
+    destroy_window(conn, dock);
     check({ 0, 0, 1280, 720, 1280, 0, 1280, 720 });
 }
 
@@ -352,61 +308,25 @@ TEST_CASE(
     "[integration][multioutput][.multioutput][drag]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     auto env = TestEnvironment::create();
     RestoreOutputs restore;
     auto& conn = env.conn;
-    randr({ "--addmode", "DUMMY1", "1280x720" });
-    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
-    REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
+    add_second_output(env.wm);
     auto window = create_window(conn, 10, 10, 200, 150);
     set_window_type(conn, window, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
     REQUIRE(map_until_active(conn, window, timeout));
-    auto monitor = [&]
-    {
-        auto snapshot = ipc_json("window list");
-        for (auto const& client : snapshot["windows"])
-            if (client["id"] == window)
-                return client["monitor"].get<int>();
-        return -1;
-    };
+    auto monitor = [&] { return window_entry(window)["monitor"]; };
     REQUIRE(monitor() == 0);
     send_client_message(conn, window, intern_atom(conn.get(), "_NET_WM_MOVERESIZE"), 100, 100, 8, 1);
     observe_title_after_events(conn, window);
     xcb_test_fake_input(conn.get(), XCB_MOTION_NOTIFY, 0, XCB_CURRENT_TIME, conn.root(), 1500, 200, 0);
     observe_title_after_events(conn, window);
     REQUIRE(monitor() == 1);
-    auto grab_status = [&]
-    {
-        auto* reply = xcb_grab_pointer_reply(
-            conn.get(),
-            xcb_grab_pointer(
-                conn.get(),
-                0,
-                conn.root(),
-                XCB_EVENT_MASK_POINTER_MOTION,
-                XCB_GRAB_MODE_ASYNC,
-                XCB_GRAB_MODE_ASYNC,
-                XCB_NONE,
-                XCB_NONE,
-                XCB_CURRENT_TIME
-            ),
-            nullptr
-        );
-        REQUIRE(reply);
-        auto status = reply->status;
-        free(reply);
-        return status;
-    };
-    REQUIRE(grab_status() == XCB_GRAB_STATUS_ALREADY_GRABBED);
+    REQUIRE(grab_pointer(conn) == XCB_GRAB_STATUS_ALREADY_GRABBED);
     randr({ "--output", "DUMMY1", "--off" });
-    REQUIRE(wait_for_condition(
-        [&] { return ipc_json("workspace list")["monitors"].size() == 1 && monitor() == 0; },
-        timeout
-    ));
-    REQUIRE(grab_status() == XCB_GRAB_STATUS_SUCCESS);
+    REQUIRE(wait_for_condition([&] { return monitor_count() == 1 && monitor() == 0; }, timeout));
+    REQUIRE(grab_pointer(conn) == XCB_GRAB_STATUS_SUCCESS);
     xcb_ungrab_pointer(conn.get(), XCB_CURRENT_TIME);
     xcb_flush(conn.get());
 }
@@ -416,15 +336,11 @@ TEST_CASE(
     "[integration][tile-slot][multioutput][.multioutput][restart]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
     RestoreOutputs restore;
     auto& conn = env.conn;
-    randr({ "--addmode", "DUMMY1", "1280x720" });
-    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
-    REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
+    add_second_output(env.wm);
     // Explicit desktop requests make placement independent of pointer position.
     std::vector<xcb_window_t> windows;
     for (int i = 0; i < 3; ++i)
@@ -451,13 +367,10 @@ TEST_CASE(
     {
         removed = true;
         randr({ "--output", "DUMMY0", "--off" });
-        REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 1; }, timeout));
+        REQUIRE(wait_for_condition([] { return monitor_count() == 1; }, timeout));
     }
     // Also carry the resulting slot decision through a real exec handoff.
-    auto previous = wm_instance(conn);
-    REQUIRE(previous);
-    ipc_ok("restart");
-    REQUIRE(wait_for_wm_restart(conn, *previous, timeout));
+    restart_wm(conn);
     ipc_ok("window focus " + std::to_string(b));
     ipc_ok("window float");
     auto ga = require_window_geometry(conn, a);
@@ -467,7 +380,6 @@ TEST_CASE(
     CHECK(gb.x == gc.x);
     CHECK((gb.y > gc.y) == removed);
     CHECK(gb.y != gc.y);
-    for (auto window : windows) destroy_window(conn, window);
 }
 
 TEST_CASE(
@@ -475,17 +387,13 @@ TEST_CASE(
     "[integration][restart][multioutput][.multioutput]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     bool removed = GENERATE(false, true);
     CAPTURE(removed);
     auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
     RestoreOutputs restore;
     auto& conn = env.conn;
-    randr({ "--addmode", "DUMMY1", "1280x720" });
-    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0" });
-    REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
+    add_second_output(env.wm);
     auto tile = [&](uint32_t desktop)
     {
         auto window = create_window(conn, 20, 20, 200, 150);
@@ -510,8 +418,6 @@ TEST_CASE(
     ipc_ok("window swap prev"); // Saved order is b, a, unlike adoption order.
     ipc_ok("ratio set 0.3");
     ipc_ok("layout set monocle");
-    auto previous = wm_instance(conn);
-    REQUIRE(previous);
     PausedRestart restart(conn, env.wm);
     if (removed)
         randr({ "--output", "DUMMY0", "--off", "--output", "DUMMY1", "--pos", "0x0" });
@@ -522,22 +428,11 @@ TEST_CASE(
     auto dock = create_window(conn, 0, 0, 200, 80);
     set_window_type(conn, dock, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DOCK"));
     uint32_t strut[] = { 0, 0, 80, 0 };
-    xcb_change_property(
-        conn.get(),
-        XCB_PROP_MODE_REPLACE,
-        dock,
-        intern_atom(conn.get(), "_NET_WM_STRUT"),
-        XCB_ATOM_CARDINAL,
-        32,
-        4,
-        strut
-    );
+    set_property(conn, dock, "_NET_WM_STRUT", XCB_ATOM_CARDINAL, strut);
     map_window(conn, dock);
     auto newcomer = create_window(conn, 20, 20, 200, 150);
     map_window(conn, newcomer);
-    REQUIRE(get_window_geometry(conn, newcomer));
     restart.resume();
-    REQUIRE(wait_for_wm_restart(conn, *previous, std::chrono::seconds(5)));
     auto workspaces = ipc_json("workspace list");
     size_t target = removed ? 0 : 1;
     REQUIRE(workspaces["monitors"].size() == (removed ? 1 : 2));
@@ -602,12 +497,11 @@ TEST_CASE(
     if (removed)
     {
         randr({ "--output", "DUMMY0", "--mode", "1280x720", "--right-of", "DUMMY1" });
-        REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
+        REQUIRE(wait_for_condition([] { return monitor_count() == 2; }, timeout));
         CHECK(monitor_for(a) == 0);
         CHECK(monitor_for(floating) == 0);
         CHECK(ipc_json("workspace list")["monitors"][1]["current_workspace"] == 0);
     }
-    for (auto window : { a, b, c, d, floating, newcomer, dock }) destroy_window(conn, window);
 }
 
 TEST_CASE(
@@ -615,9 +509,7 @@ TEST_CASE(
     "[integration][scratchpad][multioutput][.multioutput]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     auto kind = GENERATE("named", "tiled pool", "floating pool");
     bool named = std::string_view(kind) == "named";
     CAPTURE(kind);
@@ -631,10 +523,8 @@ match = { class = "RecallNamed" }
 )");
     REQUIRE(X11TestEnvironment::instance().owns_display());
     RestoreOutputs restore;
-    randr({ "--addmode", "DUMMY1", "1280x720" });
-    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--pos", "1280x0" });
+    add_second_output(env.wm, { "--pos", "1280x0" });
     auto& conn = env.conn;
-    REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
     auto desktop = intern_atom(conn.get(), "_NET_CURRENT_DESKTOP");
     send_client_message(conn, conn.root(), desktop, 0);
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), desktop, 0, timeout));
@@ -661,10 +551,7 @@ match = { class = "RecallNamed" }
     INFO(ipc_ok("state"));
     REQUIRE(wait_for_active_window(conn, window, timeout));
     REQUIRE(wait_for_property_cardinal(conn.get(), window, intern_atom(conn.get(), "_NET_WM_DESKTOP"), 3, timeout));
-    auto geometry = get_window_geometry(conn, window);
-    REQUIRE(geometry);
-    REQUIRE(geometry->x >= 1280);
-    destroy_window(conn, window);
+    REQUIRE(require_window_geometry(conn, window).x >= 1280);
 }
 
 TEST_CASE(
@@ -672,18 +559,15 @@ TEST_CASE(
     "[integration][focus][fullscreen][multioutput][.multioutput]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     auto env = TestEnvironment::create();
     REQUIRE(X11TestEnvironment::instance().owns_display());
     RestoreOutputs restore;
     auto& conn = env.conn;
-    auto fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
     auto owner = create_window(conn, 10, 10, 640, 360);
     REQUIRE(map_until_active(conn, owner, timeout));
-    send_client_message(conn, owner, intern_atom(conn.get(), "_NET_WM_STATE"), 1, fullscreen);
-    REQUIRE(wait_for_condition([&] { return has_state(conn, owner, fullscreen); }, timeout));
+    request_state(conn, owner, StateAction::add, "_NET_WM_STATE_FULLSCREEN");
+    REQUIRE(wait_for_state(conn, owner, "_NET_WM_STATE_FULLSCREEN", true, timeout));
     auto behind = create_window(conn, 80, 80, 320, 180);
     map_window(conn, behind);
     REQUIRE(wait_for_condition([&] { return is_hidden(conn, behind); }, timeout));
@@ -691,11 +575,9 @@ TEST_CASE(
 
     randr({ "--output", "DUMMY0", "--mode", "1920x1080" });
     REQUIRE(wait_for_window_geometry(conn, owner, 0, 0, 1920, 1080, timeout));
-    CHECK(has_state(conn, owner, fullscreen));
+    CHECK(has_state(conn, owner, "_NET_WM_STATE_FULLSCREEN"));
     CHECK(wait_for_active_window(conn, owner, timeout));
     CHECK(is_hidden(conn, behind));
-    destroy_window(conn, behind);
-    destroy_window(conn, owner);
 }
 
 TEST_CASE(
@@ -703,21 +585,16 @@ TEST_CASE(
     "[integration][fullscreen][multioutput][.multioutput]"
 )
 {
-    auto* server = std::getenv("LWM_TEST_XSERVER");
-    if (!server || std::strcmp(server, "Xorg") != 0)
-        SKIP("Select the owned Xorg dummy server for multi-output coverage");
+    require_xorg();
     auto env = TestEnvironment::create();
     RestoreOutputs restore;
     auto& conn = env.conn;
-    randr({ "--addmode", "DUMMY1", "1280x720" });
-    randr({ "--output", "DUMMY1", "--mode", "1280x720", "--right-of", "DUMMY0", "--primary" });
-    REQUIRE(wait_for_condition([&] { return ipc_json("workspace list")["monitors"].size() == 2; }, timeout));
+    add_second_output(env.wm, { "--right-of", "DUMMY0", "--primary" });
 
     auto window = create_window(conn, 20, 20, 200, 150);
     REQUIRE(map_until_active(conn, window, timeout));
-    auto net_wm_state = intern_atom(conn.get(), "_NET_WM_STATE");
     auto hint = intern_atom(conn.get(), "_NET_WM_FULLSCREEN_MONITORS");
-    send_client_message(conn, window, net_wm_state, 1, intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN"));
+    request_state(conn, window, StateAction::add, "_NET_WM_STATE_FULLSCREEN");
     // Head 0 is the primary DUMMY1, LWM's second monitor from the left.
     send_client_message(conn, window, hint, 0, 0, 0, 0);
     REQUIRE(wait_for_condition(

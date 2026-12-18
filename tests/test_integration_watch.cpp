@@ -21,7 +21,7 @@ TEST_CASE("Integration: watch prints the attached state, then only changed state
     set_window_wm_class(conn, window, "escaped-instance", "escaped-class");
     std::string title = "quote \" and slash \\ line\n tab\t";
     set_window_title(conn, window, title);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     Watcher watcher;
     auto attached = watcher.state();
     CHECK(attached == ipc_json("state"));
@@ -47,7 +47,6 @@ TEST_CASE("Integration: watch prints the attached state, then only changed state
     set_window_title(conn, window, "watch-new-title");
     CHECK(only_window(watcher.state()).at("title") == "watch-new-title");
     CHECK(watcher.quiet());
-    destroy_window(conn, window);
 }
 
 TEST_CASE("Integration: watch reports layout changes from bindings, IPC and split drags", "[integration][watch][actions]")
@@ -59,21 +58,14 @@ TEST_CASE("Integration: watch reports layout changes from bindings, IPC and spli
     auto& conn = env.conn;
     auto first = create_window(conn, 10, 10, 200, 200);
     auto second = create_window(conn, 10, 10, 200, 200);
-    REQUIRE(map_until_active(conn, first, kTimeout));
-    REQUIRE(map_until_active(conn, second, kTimeout));
+    REQUIRE(map_until_active(conn, first));
+    REQUIRE(map_until_active(conn, second));
     Watcher watcher;
     auto workspace = [&] { return watcher.state().at("workspaces").at("monitors").at(0).at("workspaces").at(0); };
     CHECK(near(workspace().at("ratio"), 0.5));
 
     // A pointer drag of the split publishes its final ratio once, on release.
-    auto left = get_window_geometry(conn, first);
-    auto right = get_window_geometry(conn, second);
-    REQUIRE(left);
-    REQUIRE(right);
-    if (left->x > right->x)
-        std::swap(left, right);
-    int16_t x = static_cast<int16_t>((left->x + left->width + right->x) / 2);
-    int16_t y = static_cast<int16_t>(left->y + left->height / 2);
+    auto [x, y] = split_point(conn, first, second);
     send_pointer_event(conn, XCB_BUTTON_PRESS, x, y);
     send_pointer_event(conn, XCB_MOTION_NOTIFY, static_cast<int16_t>(x + 30), y);
     send_pointer_event(conn, XCB_MOTION_NOTIFY, static_cast<int16_t>(x + 60), y);
@@ -95,8 +87,6 @@ TEST_CASE("Integration: watch reports layout changes from bindings, IPC and spli
     ipc_ok("layout set monocle");
     CHECK(workspace().at("layout") == "monocle");
     CHECK(watcher.quiet());
-    destroy_window(conn, second);
-    destroy_window(conn, first);
 }
 
 TEST_CASE("Integration: state publication pauses during a drag and resumes at release", "[integration][watch][drag]")
@@ -105,20 +95,13 @@ TEST_CASE("Integration: state publication pauses during a drag and resumes at re
     auto& conn = env.conn;
     auto first = create_window(conn, 10, 10, 200, 150);
     auto second = create_window(conn, 10, 10, 200, 150);
-    for (auto window : { first, second })
-    {
-        REQUIRE(map_until_active(conn, window, kTimeout));
-    }
+    for (auto window : { first, second }) REQUIRE(map_until_active(conn, window));
     auto published = [&]
     {
         return lwm::xproperty::text(conn.get(), wm_owner(conn), intern_atom(conn.get(), "_LWM_STATE"),
                                     intern_atom(conn.get(), "UTF8_STRING")).value_or("");
     };
-    auto left = require_window_geometry(conn, first), right = require_window_geometry(conn, second);
-    if (left.x > right.x)
-        std::swap(left, right);
-    int16_t x = static_cast<int16_t>((left.x + left.width + right.x) / 2);
-    int16_t y = static_cast<int16_t>(left.y + left.height / 2);
+    auto [x, y] = split_point(conn, first, second);
     send_pointer_event(conn, XCB_BUTTON_PRESS, x, y);
     send_pointer_event(conn, XCB_MOTION_NOTIFY, static_cast<int16_t>(x + 30), y);
     // The WM has handled the rename (the marker on the other window follows it), but
@@ -129,9 +112,7 @@ TEST_CASE("Integration: state publication pauses during a drag and resumes at re
     CHECK(std::ranges::any_of(windows, [](auto const& w) { return w.at("title") == "renamed-during-drag"; }));
     CHECK(published().find("renamed-during-drag") == std::string::npos);
     send_pointer_event(conn, XCB_BUTTON_RELEASE, static_cast<int16_t>(x + 30), y);
-    CHECK(wait_for_condition([&] { return published().find("renamed-during-drag") != std::string::npos; }, kTimeout));
-    destroy_window(conn, second);
-    destroy_window(conn, first);
+    CHECK(wait_for_condition([&] { return published().find("renamed-during-drag") != std::string::npos; }));
 }
 
 TEST_CASE("Integration: watch exits normally when its consumer closes", "[integration][watch]")
@@ -151,12 +132,10 @@ TEST_CASE("Integration: watch exits normally when its consumer closes", "[integr
                 return false;
             watcher.pid = -1;
             return true;
-        },
-        kTimeout
+        }
     ));
     REQUIRE(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
-    destroy_window(conn, window);
 }
 
 TEST_CASE("Integration: watch follows an exec restart", "[integration][watch][restart]")
@@ -164,13 +143,10 @@ TEST_CASE("Integration: watch follows an exec restart", "[integration][watch][re
     auto env = TestEnvironment::create();
     auto& conn = env.conn;
     auto window = create_window(conn, 30, 40, 200, 150);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     Watcher watcher;
     CHECK(watcher.state().at("windows").at("focused") == window);
-    auto previous = wm_instance(conn);
-    REQUIRE(previous);
-    ipc_ok("restart");
-    REQUIRE(wait_for_wm_restart(conn, *previous, kTimeout));
+    restart_wm(conn);
     // The successor's state is identical, so a later change proves reattachment.
     set_window_title(conn, window, "after-restart");
     nlohmann::json state;
@@ -181,10 +157,8 @@ TEST_CASE("Integration: watch follows an exec restart", "[integration][watch][re
             if (line)
                 state = nlohmann::json::parse(*line);
             return !state.is_null() && only_window(state).at("title") == "after-restart";
-        },
-        kTimeout
+        }
     ));
-    destroy_window(conn, window);
 }
 
 TEST_CASE("Integration: a state too large for one X request is withheld rather than fatal", "[integration][watch]")
@@ -207,7 +181,6 @@ TEST_CASE("Integration: a state too large for one X request is withheld rather t
     CHECK(send_ipc_command("state", std::chrono::seconds(10)) == "error response too large");
     CHECK(send_ipc_command("version").value_or("").starts_with("ok "));
     CHECK(env.wm.running());
-    for (auto window : windows) destroy_window(conn, window);
 }
 
 TEST_CASE(
@@ -218,7 +191,7 @@ TEST_CASE(
     auto env = TestEnvironment::create();
     auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, window, kTimeout));
+    REQUIRE(map_until_active(conn, window));
     Watcher watcher;
     watcher.state();
     std::string title, expected;
@@ -263,14 +236,10 @@ TEST_CASE(
                 watched = nlohmann::json::parse(*line);
             return !watched.is_null() && only_window(watched).at("title") == expected
                 && only_window(watched).at("instance") == "opaque�";
-        },
-        kTimeout
+        }
     ));
-    CHECK(only_window(watched).at("title") == expected);
-    CHECK(only_window(watched).at("instance") == "opaque�");
     auto query = ipc_json("state");
     CHECK(query == watched);
     auto list = ipc_json("window list");
     CHECK(list.at("windows").at(0).at("title") == expected);
-    destroy_window(conn, window);
 }
