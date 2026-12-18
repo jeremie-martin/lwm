@@ -344,13 +344,13 @@ TEST_CASE(
     for (xcb_window_t id = 2; id <= count; ++id) state.transient(id, id - 1);
     state.fullscreen(1, true);
     auto revision = state.revision();
-    auto fullscreen = state.fullscreen_visibility();
+    auto fullscreen = state.fullscreen_owners();
     for (auto const& [id, client] : state.clients()) CHECK(state.visible(client, fullscreen));
     CHECK(state.revision() == revision);
 
     // A long cycle with no route to the owner grants no exemption.
     state.transient(2, count);
-    fullscreen = state.fullscreen_visibility();
+    fullscreen = state.fullscreen_owners();
     for (auto const& [id, client] : state.clients()) CHECK(state.visible(client, fullscreen) == (id == 1));
 }
 
@@ -467,7 +467,7 @@ TEST_CASE("Geometry derivation does not mutate the domain", "[state]")
     add(state, 1);
     auto revision = state.revision();
     state.freeze();
-    state.project(state.fullscreen_visibility());
+    state.project(state.fullscreen_owners());
     state.normal_geometry(state.require(1));
     state.thaw();
     CHECK(state.revision() == revision);
@@ -531,7 +531,7 @@ TEST_CASE("Tile geometry is a current projection independent of publication", "[
     SECTION("Fullscreen") { state.fullscreen(2, true); }
     SECTION("Shown")
     {
-        auto clients = state.project(state.fullscreen_visibility());
+        auto clients = state.project(state.fullscreen_owners());
         REQUIRE(clients.size() == 3);
         CHECK(clients[1].client->id == 2);
         CHECK(shown(clients[1]) == std::optional{ expected });
@@ -584,7 +584,7 @@ TEST_CASE("Every presentation reconstructs its allocated frame even with oversiz
     test::outputs(state, { { "M0", { 0, 0, 12, 3 } } });
     test::configure(state, [](Config& config) { config.appearance.padding = 0; });
     for (xcb_window_t id : { 2, 3, 4, 5 }) add(state, id);
-    for (auto const& projected : state.project(state.fullscreen_visibility()))
+    for (auto const& projected : state.project(state.fullscreen_owners()))
     {
         REQUIRE(projected.presentation);
         auto [window, border] = *projected.presentation;
@@ -691,7 +691,7 @@ TEST_CASE("A projection contains every client once with its final visible rectan
         state.geometry(2, { 10, 10, 200, 100 });
     }
     state.freeze();
-    auto clients = state.project(state.fullscreen_visibility());
+    auto clients = state.project(state.fullscreen_owners());
     state.thaw();
     std::vector<xcb_window_t> order;
     for (auto const& projected : clients)
@@ -884,7 +884,7 @@ TEST_CASE("Adoption bounds malformed transient chains without losing membership"
         state.settle();
         CHECK(state.clients().size() == 2);
         CHECK_FALSE(invariants::validate(state));
-        CHECK(state.project(state.fullscreen_visibility()).size() == 2);
+        CHECK(state.project(state.fullscreen_owners()).size() == 2);
     }
 }
 

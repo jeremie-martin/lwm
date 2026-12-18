@@ -12,14 +12,14 @@ bool newer(Client const& a, Client const& b)
 }
 
 // Resolve fullscreen ancestry once per selection.
-auto eligible_on(State const& state, size_t monitor, State::FullscreenVisibility const& fullscreen)
+auto eligible_on(State const& state, size_t monitor, State::FullscreenOwners const& fullscreen)
 {
     return [&, monitor](Client const& client) { return client.monitor == monitor && state.focusable(client, fullscreen); };
 }
 
 }
 
-xcb_window_t tile(State const& state, size_t monitor, State::FullscreenVisibility const& fullscreen)
+xcb_window_t tile(State const& state, size_t monitor, State::FullscreenOwners const& fullscreen)
 {
     auto const& monitors = state.monitors();
     if (monitor >= monitors.size())
@@ -38,7 +38,7 @@ xcb_window_t tile(State const& state, size_t monitor, State::FullscreenVisibilit
     return best ? best->id : XCB_NONE;
 }
 
-xcb_window_t fallback(State const& state, size_t monitor, State::FullscreenVisibility const& fullscreen)
+xcb_window_t fallback(State const& state, size_t monitor, State::FullscreenOwners const& fullscreen)
 {
     auto const& monitors = state.monitors();
     if (monitor >= monitors.size())
@@ -73,7 +73,7 @@ cycle_target(std::span<xcb_window_t const> order, State const& state, size_t mon
 {
     if (order.empty() || monitor >= state.monitors().size())
         return XCB_NONE;
-    auto fullscreen = state.fullscreen_visibility();
+    auto fullscreen = state.fullscreen_owners();
     auto eligible = eligible_on(state, monitor, fullscreen);
     auto it = std::ranges::find(order, current);
     size_t index = it == order.end() ? (forward ? order.size() - 1 : 0) : static_cast<size_t>(it - order.begin());

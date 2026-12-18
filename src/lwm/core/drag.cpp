@@ -124,7 +124,7 @@ void State::begin_drag(Interaction const& interaction, int16_t x, int16_t y, uin
                     hit.hit,
                     working_area(monitor),
                     monitor.current().layout_strategy,
-                    tiled_participants(hit.monitor, fullscreen_visibility()) };
+                    tiled_participants(hit.monitor, fullscreen_owners()) };
     drag_ = Drag{ drag, x, y, x, y, button };
 }
 
@@ -134,7 +134,7 @@ std::optional<State::SplitHit> State::split_at(int16_t x, int16_t y) const
     if (!index)
         return std::nullopt;
     auto const& monitor = monitors_[*index];
-    auto count = tiled_participants(*index, fullscreen_visibility()).size();
+    auto count = tiled_participants(*index, fullscreen_owners()).size();
     auto hit = layout().hit_test(count, working_area(monitor), monitor.current(), x, y);
     return hit ? std::optional{ SplitHit{ *hit, *index } } : std::nullopt;
 }
@@ -174,7 +174,7 @@ void State::drag_to(int16_t x, int16_t y)
     ratio(resize.monitor, split.address, split.ratio + static_cast<double>(delta) / split.available_extent);
 }
 
-bool State::drag_valid(FullscreenVisibility const& fullscreen) const
+bool State::drag_valid(FullscreenOwners const& fullscreen) const
 {
     if (auto const* window = std::get_if<WindowDrag>(&drag_->operation))
     {
@@ -207,7 +207,7 @@ void State::end_drag(bool commit)
     auto target = monitor_at(monitors_, drag.last_x, drag.last_y).value_or(client->monitor);
     auto const& monitor = monitors_[target];
     auto const& workspace = monitor.current();
-    auto participants = tiled_participants(target, fullscreen_visibility());
+    auto participants = tiled_participants(target, fullscreen_owners());
     std::erase(participants, client->id);
     auto area = working_area(monitor);
     size_t slot = layout().drop_target_index(participants.size() + 1, area, workspace, drag.last_x, drag.last_y);

@@ -8,13 +8,13 @@ namespace lwm::focus {
 
 // Eligible current tile: explicit destination preference, then completed focus
 // recency, with reverse membership order for tiles that have never had focus.
-xcb_window_t tile(State const& state, size_t monitor, State::FullscreenVisibility const& fullscreen);
+xcb_window_t tile(State const& state, size_t monitor, State::FullscreenOwners const& fullscreen);
 
 // Automatic focus: current tile, sticky tiles, then floating clients by recency.
-xcb_window_t fallback(State const& state, size_t monitor, State::FullscreenVisibility const& fullscreen);
+xcb_window_t fallback(State const& state, size_t monitor, State::FullscreenOwners const& fullscreen);
 inline xcb_window_t fallback(State const& state, size_t monitor)
 {
-    return fallback(state, monitor, state.fullscreen_visibility());
+    return fallback(state, monitor, state.fullscreen_owners());
 }
 
 // All clients by descending recency. Eligibility is checked per step, so the

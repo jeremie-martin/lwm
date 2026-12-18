@@ -25,18 +25,9 @@ public:
     using Clients = std::unordered_map<xcb_window_t, Client>;
     using Fixtures = std::unordered_map<xcb_window_t, Fixture>;
 
-    // Derived for one read pass, never retained between operations.
-    // Ancestry is independent of iconic/workspace eligibility.
-    struct FullscreenVisibility
-    {
-        std::vector<xcb_window_t> owners;
-        std::unordered_set<xcb_window_t> exempt;
-
-        bool suppressed(Client const& client) const
-        {
-            return owners[client.monitor] != XCB_NONE && !exempt.contains(client.id);
-        }
-    };
+    // Each monitor's fullscreen owner, or NONE. Derived for one read pass, never
+    // retained between operations.
+    using FullscreenOwners = std::vector<xcb_window_t>;
 
     // A pointer interaction. The shell holds the pointer grab while one exists.
     struct WindowDrag
@@ -147,16 +138,16 @@ public:
     uint64_t next_recency() const { return next_recency_; }
     uint64_t next_claim() const { return next_claim_; }
     bool in_view(Client const& client) const;
-    std::vector<xcb_window_t> fullscreen_owners() const;
-    FullscreenVisibility fullscreen_visibility() const;
+    FullscreenOwners fullscreen_owners() const;
     bool visible(Client const& client) const;
-    // Hot loops share fullscreen owners and descendant membership.
-    bool visible(Client const& client, FullscreenVisibility const& fullscreen) const;
+    // Hot loops share the fullscreen owners.
+    bool visible(Client const& client, FullscreenOwners const& fullscreen) const;
     // Another window owns fullscreen here and this client is not its descendant.
     bool suppressed(Client const& client) const;
+    bool suppressed(Client const& client, FullscreenOwners const& owners) const;
     static bool accepts_focus(Client const& client) { return client.accepts_input || client.supports_take_focus; }
     bool focusable(Client const& client) const;
-    bool focusable(Client const& client, FullscreenVisibility const& fullscreen) const;
+    bool focusable(Client const& client, FullscreenOwners const& fullscreen) const;
     // Geometry: the model places frames; borders are drawn inside them.
     // A presentation is the X window rectangle and border inside a frame.
     struct Presentation
@@ -175,7 +166,7 @@ public:
         Client const* client;
         std::optional<Presentation> presentation;
     };
-    std::vector<Projected> project(FullscreenVisibility const& fullscreen) const;
+    std::vector<Projected> project(FullscreenOwners const& fullscreen) const;
     // Clients and fixtures in registration order, for _NET_CLIENT_LIST.
     std::vector<xcb_window_t> registered_windows() const;
     Presentation presentation(Client const& client) const;
@@ -208,7 +199,7 @@ public:
     struct Settlement
     {
         bool focus_requested;
-        FullscreenVisibility fullscreen;
+        FullscreenOwners fullscreen;
     };
     Settlement settle(uint32_t input_time = 0);
 
@@ -403,11 +394,11 @@ private:
     Layout layout() const { return { config_.appearance.padding, config_.layout }; }
     bool shows(size_t monitor, size_t workspace) const;
     // Eligible tiles of the current workspace, then sticky tiles of others.
-    bool participates(Client const& tile, FullscreenVisibility const& fullscreen) const
+    bool participates(Client const& tile, FullscreenOwners const& fullscreen) const
     {
         return !tile.fullscreen() && visible(tile, fullscreen);
     }
-    std::vector<xcb_window_t> tiled_participants(size_t monitor, FullscreenVisibility const& fullscreen) const;
+    std::vector<xcb_window_t> tiled_participants(size_t monitor, FullscreenOwners const& fullscreen) const;
     template <typename Eligible>
     std::vector<xcb_window_t> workspace_tiles(size_t monitor, size_t workspace, Eligible eligible) const;
     Geometry fullscreen_geometry(Client const& client) const;
@@ -448,7 +439,7 @@ private:
     };
     std::optional<GapClick> gap_click_; ///< The last gap click, for double clicks
     bool can_drag(xcb_window_t id) const;
-    bool drag_valid(FullscreenVisibility const& fullscreen) const;
+    bool drag_valid(FullscreenOwners const& fullscreen) const;
     std::optional<Geometry> drag_preview(Client const& client) const;
 };
 

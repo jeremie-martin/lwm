@@ -140,7 +140,7 @@ answer and a geometry notification for its window.
 1. Return if neither the revision nor any obligation changed.
 2. `State::settle()` ends a drag whose context changed and resolves final focus,
    recency, user time and urgency. It returns both the focus request and the fullscreen
-   visibility used to check eligibility.
+   owners used to check eligibility.
    Release the pointer if no drag remains.
 3. Freeze `State`. Project each client in registration order, including a tiled
    drag preview.
@@ -282,8 +282,9 @@ and acknowledges every outstanding ConfigureRequest, always with the model recta
 
 A client is in view when it is not iconic and is sticky or on its monitor's current
 workspace. The newest fullscreen claim in view owns its monitor and suppresses other normal
-clients except its managed transient descendants. `FullscreenVisibility` computes
-owners and exemptions once per pass, bounding cyclic parent hints.
+clients except its managed transient descendants. `fullscreen_owners()` computes the
+owners once per pass; a client is exempt when its parent links reach its monitor's
+owner, a walk bounded against cyclic hints.
 
 `iconic` is an explicit hide owned by a named scratchpad or the generic pool;
 visibility is derived. Completion keeps every client mapped and moves a hidden one's

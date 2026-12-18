@@ -24,7 +24,7 @@ std::vector<xcb_window_t> State::workspace_tiles(size_t monitor, size_t workspac
     return windows;
 }
 
-std::vector<xcb_window_t> State::tiled_participants(size_t monitor, FullscreenVisibility const& fullscreen) const
+std::vector<xcb_window_t> State::tiled_participants(size_t monitor, FullscreenOwners const& fullscreen) const
 {
     return workspace_tiles(
         monitor,
@@ -33,7 +33,7 @@ std::vector<xcb_window_t> State::tiled_participants(size_t monitor, FullscreenVi
     );
 }
 
-std::vector<State::Projected> State::project(FullscreenVisibility const& fullscreen) const
+std::vector<State::Projected> State::project(FullscreenOwners const& fullscreen) const
 {
     std::vector<Projected> result;
     result.reserve(clients_.size());
@@ -103,8 +103,8 @@ Geometry State::normal_geometry(Client const& client) const
     {
         if (!client.fullscreen() && in_view(client))
         {
-            auto fullscreen = fullscreen_visibility();
-            if (!fullscreen.suppressed(client))
+            auto fullscreen = fullscreen_owners();
+            if (!suppressed(client, fullscreen))
                 return tiled_participants(client.monitor, fullscreen);
         }
         return workspace_tiles(

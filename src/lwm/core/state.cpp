@@ -174,9 +174,9 @@ bool State::in_view(Client const& client) const
 }
 
 // The most recent fullscreen claim among clients in view owns each monitor.
-std::vector<xcb_window_t> State::fullscreen_owners() const
+State::FullscreenOwners State::fullscreen_owners() const
 {
-    std::vector<xcb_window_t> owners(monitors_.size(), XCB_NONE);
+    FullscreenOwners owners(monitors_.size(), XCB_NONE);
     for (auto const& [id, client] : clients_)
     {
         if (!client.fullscreen() || !in_view(client))
@@ -188,57 +188,37 @@ std::vector<xcb_window_t> State::fullscreen_owners() const
     return owners;
 }
 
-State::FullscreenVisibility State::fullscreen_visibility() const
-{
-    FullscreenVisibility result{ fullscreen_owners(), { } };
-    if (std::ranges::all_of(result.owners, [](auto owner) { return owner == XCB_NONE; }))
-        return result;
+bool State::suppressed(Client const& client) const { return suppressed(client, fullscreen_owners()); }
 
-    // Reverse the managed parent links once. Walking outward from each owner
-    // visits every descendant at most once per owner, even with cyclic hints.
-    std::unordered_multimap<xcb_window_t, xcb_window_t> children;
-    for (auto const& [id, client] : clients_)
-        if (client.transient_for != XCB_NONE)
-            children.emplace(client.transient_for, id);
-    // A child has one parent, so distinct branches cannot meet. A cycle
-    // reachable from the owner must lead back to the owner itself.
-    std::vector<xcb_window_t> pending;
-    for (auto [monitor, owner] : result.owners | std::views::enumerate)
+// An owner and its managed transient descendants stay visible on its monitor.
+// Intermediate parents may live elsewhere or be hidden; the hop bound ends a
+// cycle of parent hints that never reaches the owner.
+bool State::suppressed(Client const& client, FullscreenOwners const& owners) const
+{
+    auto owner = owners[client.monitor];
+    auto const* ancestor = &client;
+    for (size_t hops = 0; owner != XCB_NONE && ancestor && hops < clients_.size(); ++hops)
     {
-        if (owner == XCB_NONE)
-            continue;
-        pending.push_back(owner);
-        while (!pending.empty())
-        {
-            auto window = pending.back();
-            pending.pop_back();
-            // Intermediate windows may live elsewhere or be hidden.
-            if (require(window).monitor == static_cast<size_t>(monitor))
-                result.exempt.insert(window);
-            auto [first, last] = children.equal_range(window);
-            for (; first != last; ++first)
-                if (first->second != owner)
-                    pending.push_back(first->second);
-        }
+        if (ancestor->id == owner)
+            return false;
+        ancestor = find(ancestor->transient_for);
     }
-    return result;
+    return owner != XCB_NONE;
 }
 
-bool State::suppressed(Client const& client) const { return fullscreen_visibility().suppressed(client); }
+bool State::visible(Client const& client) const { return visible(client, fullscreen_owners()); }
 
-bool State::visible(Client const& client) const { return visible(client, fullscreen_visibility()); }
-
-bool State::visible(Client const& client, FullscreenVisibility const& fullscreen) const
+bool State::visible(Client const& client, FullscreenOwners const& fullscreen) const
 {
-    return in_view(client) && !fullscreen.suppressed(client);
+    return in_view(client) && !suppressed(client, fullscreen);
 }
 
 bool State::focusable(Client const& client) const
 {
-    return focusable(client, fullscreen_visibility());
+    return focusable(client, fullscreen_owners());
 }
 
-bool State::focusable(Client const& client, FullscreenVisibility const& fullscreen) const
+bool State::focusable(Client const& client, FullscreenOwners const& fullscreen) const
 {
     return accepts_focus(client) && visible(client, fullscreen);
 }
@@ -325,7 +305,7 @@ State::Settlement State::settle(uint32_t input_time)
 {
     // Cancelling a preview and selecting eligible focus leave claims and
     // workspace visibility intact.
-    auto fullscreen = fullscreen_visibility();
+    auto fullscreen = fullscreen_owners();
     if (drag_ && !drag_valid(fullscreen))
         end_drag(false);
     // Repair a selection that lost its client or eligibility, and fill an empty
@@ -525,7 +505,7 @@ void State::swap_tiles(size_t monitor, size_t a, size_t b)
 void State::swap_tile(int offset)
 {
     auto const& workspace = monitors_[focused_monitor_].current();
-    auto fullscreen = fullscreen_visibility();
+    auto fullscreen = fullscreen_owners();
     std::vector<size_t> eligible;
     for (size_t i = 0; i < workspace.windows.size(); ++i)
         if (participates(require(workspace.windows[i]), fullscreen))
