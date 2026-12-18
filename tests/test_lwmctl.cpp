@@ -21,7 +21,7 @@ struct FakeWm
         Foreign
     };
 
-    X11Connection conn;
+    X11Connection conn = connect_display();
     xcb_window_t window = XCB_NONE;
     std::mutex mutex;
     std::vector<std::string> requests;
@@ -29,7 +29,6 @@ struct FakeWm
 
     explicit FakeWm(std::string reply, Answer answer = Answer::Reply)
     {
-        REQUIRE(conn.ok());
         REQUIRE(wm_owner(conn) == XCB_NONE);
         window = xcb_generate_id(conn.get());
         xcb_create_window(conn.get(), 0, window, conn.root(), -1, -1, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, 0, nullptr);
@@ -84,14 +83,10 @@ struct FakeWm
         return requests;
     }
 };
-
-bool display_available() { return X11TestEnvironment::instance().available(); }
 }
 
 TEST_CASE("lwmctl prints query values, stays silent for actions and reports errors", "[ipc][lwmctl]")
 {
-    if (!display_available())
-        SKIP("X11 unavailable");
     std::string reply;
     int expected_exit = 1;
     std::string output;
@@ -123,8 +118,6 @@ TEST_CASE("lwmctl prints query values, stays silent for actions and reports erro
 
 TEST_CASE("lwmctl joins command arguments without changing their text", "[ipc][lwmctl]")
 {
-    if (!display_available())
-        SKIP("X11 unavailable");
     FakeWm wm("ok");
     std::vector<std::string> expected;
     for (auto const& [arguments, wire] : std::vector<std::pair<std::vector<std::string>, std::string>>{
@@ -183,8 +176,7 @@ TEST_CASE("lwmctl validates commands and offers help without a display", "[ipc][
 
 TEST_CASE("lwmctl distinguishes a missing, silent and exiting WM", "[ipc][lwmctl]")
 {
-    if (!display_available())
-        SKIP("X11 unavailable");
+    connect_display();
     SECTION("no WM owns the screen")
     {
         auto result = run_command(lwmctl_executable_path(), { "version" });
@@ -235,8 +227,6 @@ TEST_CASE("lwmctl distinguishes a missing, silent and exiting WM", "[ipc][lwmctl
 
 TEST_CASE("IPC clients reject replies with a non-text type or format", "[ipc][lwmctl]")
 {
-    if (!display_available())
-        SKIP("X11 unavailable");
     auto answer = FakeWm::Answer::WrongType;
     SECTION("wrong type") { }
     SECTION("wrong format") { answer = FakeWm::Answer::WrongFormat; }
@@ -257,8 +247,6 @@ TEST_CASE("lwmctl offers local help and preserves option-like names after double
     CHECK(help->stderr_text.empty());
     CHECK(help->stdout_text.find("workspace switch N") != std::string::npos);
     CHECK(help->stdout_text.find("scratchpad stash") == std::string::npos);
-    if (!display_available())
-        SKIP("X11 unavailable");
     FakeWm wm("ok");
     auto result = run_command(lwmctl_executable_path(), { "--", "scratchpad", "toggle", "--help" });
     REQUIRE(result);
@@ -268,8 +256,6 @@ TEST_CASE("lwmctl offers local help and preserves option-like names after double
 
 TEST_CASE("lwmctl watch waits through foreign ownership and attaches to the next LWM", "[ipc][lwmctl][watch]")
 {
-    if (!display_available())
-        SKIP("X11 unavailable");
     FakeWm wm("ok");
     auto& conn = wm.conn;
     auto utf8 = intern_atom(conn.get(), "UTF8_STRING");
@@ -333,16 +319,11 @@ TEST_CASE("lwmctl watch waits through foreign ownership and attaches to the next
     publish(successor, "{\"lifetime\":4}");
     announce(successor);
     CHECK(watcher.state().at("lifetime") == 4);
-    destroy_window(conn, foreign);
-    destroy_window(conn, successor);
 }
 
 TEST_CASE("LWM and lwmctl reject nonzero X screens without touching screen zero", "[ipc][lwmctl][screen]")
 {
-    if (!display_available())
-        SKIP("X11 unavailable");
-    X11Connection conn;
-    REQUIRE(conn.ok());
+    auto conn = connect_display();
     if (xcb_setup_roots_length(xcb_get_setup(conn.get())) < 2)
         SKIP("The test server has only one X screen");
     FakeWm wm("ok screen zero");

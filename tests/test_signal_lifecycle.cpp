@@ -30,11 +30,7 @@ TEST_CASE("Failed WM construction releases its descriptors", "[integration][life
 
 TEST_CASE("Unexpected event-loop exceptions terminate instead of reconstructing", "[integration][lifecycle]")
 {
-    auto& server = X11TestEnvironment::instance();
-    if (!server.available())
-        SKIP("X11 unavailable");
-    X11Connection conn;
-    REQUIRE(conn.ok());
+    auto conn = lwm::test::connect_display();
     auto result = run_command(
         LWM_RUNTIME_FAILURE_PROBE_PATH,
         {
@@ -43,7 +39,7 @@ TEST_CASE("Unexpected event-loop exceptions terminate instead of reconstructing"
             "--log-level",
             "critical"
     },
-        { { "DISPLAY", server.display() } },
+        { { "DISPLAY", X11TestEnvironment::instance().display() } },
         { "XDG_CONFIG_HOME" }
     );
     REQUIRE(result);
@@ -51,8 +47,7 @@ TEST_CASE("Unexpected event-loop exceptions terminate instead of reconstructing"
     REQUIRE(result->exit_code == 1);
     REQUIRE(result->stderr_text.find("injected event-loop failure") != std::string::npos);
     // Failure released WM ownership; a fresh process can claim it normally.
-    LwmProcess replacement(server.display());
-    REQUIRE(wait_for_wm_ready(conn, std::chrono::seconds(2)));
+    auto replacement = start_wm(conn);
 }
 
 TEST_CASE("Startup failure exits without disturbing the running WM", "[integration][lifecycle]")

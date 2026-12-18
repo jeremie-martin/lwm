@@ -11,7 +11,6 @@ namespace fs = std::filesystem;
 using namespace lwm::test;
 using nlohmann::json;
 namespace {
-fs::path make_temp_directory() { return make_temp_dir(); }
 std::vector<char*> mutable_argv(std::vector<std::string>& values)
 {
     std::vector<char*> result;
@@ -44,7 +43,7 @@ CommandResult probe(std::vector<std::string> args, std::string const& socket = "
 }
 struct Collector
 {
-    fs::path directory = make_temp_directory();
+    fs::path directory = make_temp_dir();
     LogCollector log{ (directory / "journal").string() };
     ~Collector() { fs::remove_all(directory); }
 };
@@ -263,7 +262,7 @@ TEST_CASE("Real startup rejects an empty explicit config path", "[logging][cli]"
 
 TEST_CASE("Explicit malformed config falls back to defaults at a high log threshold", "[logging][cli]")
 {
-    fs::path directory = make_temp_directory();
+    fs::path directory = make_temp_dir();
     fs::path config_path = directory / "invalid.toml";
     std::ofstream(config_path) << "[not valid\n";
 
@@ -279,7 +278,7 @@ TEST_CASE("Explicit malformed config falls back to defaults at a high log thresh
 
 TEST_CASE("Configuration checks report errors without a display", "[logging][cli]")
 {
-    fs::path directory = make_temp_directory();
+    fs::path directory = make_temp_dir();
     fs::path valid = directory / "valid.toml";
     fs::path invalid = directory / "invalid.toml";
     std::ofstream(valid) << "[appearance]\nborder_width = 3\n";
@@ -299,7 +298,7 @@ TEST_CASE("Configuration checks report errors without a display", "[logging][cli
 
 TEST_CASE("Real startup reports fatal WM failures once at critical level", "[logging][cli]")
 {
-    fs::path directory = make_temp_directory();
+    fs::path directory = make_temp_dir();
     fs::path config_path = directory / "valid.toml";
     std::ofstream(config_path) << "# defaults\n";
     auto result = run_lwm(
@@ -324,7 +323,7 @@ TEST_CASE("Real startup reports fatal WM failures once at critical level", "[log
 namespace {
 struct ChildProbe
 {
-    fs::path directory = make_temp_directory();
+    fs::path directory = make_temp_dir();
     pid_t pid = -1;
     lwm::test::TestFd reader_owner;
     int& reader = reader_owner.fd;
