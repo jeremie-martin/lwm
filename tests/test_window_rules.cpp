@@ -151,11 +151,11 @@ TEST_CASE("Pending metadata claims precede rule actions but reload does not clai
         installed.scratchpads = config.scratchpads;
         installed.rules = config.rules;
     });
-    state.scratchpad_pending("term", true);
+    state.scratchpad_launched("term", 0);
     state.focus_monitor(1);
 
     test::title(state, 1, "ready");
-    CHECK(state.named_scratchpad("term")->claimed_window() == 1);
+    CHECK(test::claimed(state, "term") == 1);
     CHECK(state.require(1).monitor == 1);
     CHECK(state.require(1).workspace == 0);
     CHECK(state.active_window() == 1);
@@ -166,28 +166,16 @@ TEST_CASE("Pending metadata claims precede rule actions but reload does not clai
     test::add(reloaded, 1);
     test::title(reloaded, 1, "ready");
     test::configure(reloaded, [&](Config& installed) { installed.scratchpads = config.scratchpads; });
-    reloaded.scratchpad_pending("term", true);
+    reloaded.scratchpad_launched("term", 0);
     test::configure(reloaded, [&](Config& installed) { installed.rules = config.rules; });
-    CHECK(reloaded.named_scratchpad("term")->pending_launch());
-    CHECK_FALSE(reloaded.scratchpad_claim(1));
+    CHECK(test::waiting(reloaded, "term"));
+    CHECK_FALSE(reloaded.is_scratchpad(1));
     CHECK(reloaded.require(1).workspace == 2);
     CHECK_FALSE(floating_mode(reloaded.require(1)));
     // A repeated observation is inert; a changed one still reconciles.
     test::title(reloaded, 1, "ready");
     test::window_type(reloaded, 1, WindowType::Normal);
-    CHECK(reloaded.named_scratchpad("term")->pending_launch());
+    CHECK(test::waiting(reloaded, "term"));
     test::window_class(reloaded, 1, "instance", "Class");
-    CHECK(reloaded.named_scratchpad("term")->claimed_window() == 1);
-}
-
-TEST_CASE("Named scratchpad operations refuse unmanaged clients and suppress pending launches", "[state][scratchpad]")
-{
-    auto state = test::state();
-    test::configure(state, [](Config& config) { config.scratchpads = { { .name = "term" } }; });
-    state.claim_scratchpad(999, state.config().scratchpads.front());
-    CHECK(state.named_scratchpad("term")->claimed_window() == XCB_NONE);
-    CHECK(state.toggle_scratchpad("term") == &state.config().scratchpads.front());
-    state.scratchpad_pending("term", true);
-    CHECK(state.toggle_scratchpad("term") == nullptr);
-    CHECK_FALSE(state.toggle_scratchpad("unknown"));
+    CHECK(test::claimed(reloaded, "term") == 1);
 }

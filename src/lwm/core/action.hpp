@@ -40,7 +40,6 @@ using ResetRatios = Of<struct ResetRatiosTag>;
 using ScratchpadStash = Of<struct ScratchpadStashTag>;
 using ScratchpadCycle = Of<struct ScratchpadCycleTag>;
 using ScratchpadToggle = Of<struct ScratchpadToggleTag, std::string>;             ///< Name
-using ScratchpadCancelLaunch = Of<struct ScratchpadCancelLaunchTag, std::string>; ///< Name
 using NotifyAttention = Of<struct NotifyAttentionTag, uint32_t>;                  ///< Window
 
 } // namespace action
@@ -68,7 +67,6 @@ using Action = std::variant<
     action::ScratchpadStash,
     action::ScratchpadCycle,
     action::ScratchpadToggle,
-    action::ScratchpadCancelLaunch,
     action::NotifyAttention>;
 
 } // namespace lwm

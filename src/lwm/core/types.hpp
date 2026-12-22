@@ -303,6 +303,9 @@ struct ClientIntent
     // Fullscreen claim rank; zero means not fullscreen. The newest claim in view
     // owns its monitor (_NET_WM_STATE_FULLSCREEN).
     uint64_t fullscreen_claim = 0;
+    // Rank among fullscreen claims of the last summoning as a scratchpad: it shows over
+    // an older claim. Zero when dismissed or never summoned.
+    uint64_t summoned = 0;
     bool iconic = false; ///< Hidden by LWM; application HIDDEN atoms are only output
     bool close_requested = false; ///< Asked to close; closing again kills the client
 
@@ -310,17 +313,15 @@ struct ClientIntent
     bool operator==(ClientIntent const&) const = default;
 };
 
-// The same value owns a named slot in memory and in the handoff. Null means a
-// pending launch; NONE means an empty slot; another ID means a claimed client.
-struct NamedScratchpad
+/// A named scratchpad in use: its window, or a launch still waiting for one.
+struct Scratchpad
 {
-    std::string name;
-    std::optional<xcb_window_t> window = XCB_NONE;
+    xcb_window_t window = XCB_NONE;
+    int64_t launched = 0; ///< Monotonic milliseconds, which survive exec; meaningful while waiting
 
-    xcb_window_t claimed_window() const { return window.value_or(XCB_NONE); }
-    bool pending_launch() const { return !window; }
-    bool operator==(NamedScratchpad const&) const = default;
+    bool operator==(Scratchpad const&) const = default;
 };
+using Scratchpads = std::map<std::string, Scratchpad, std::less<>>;
 
 /// A managed normal window. Placement is always a valid monitor/workspace pair;
 /// docks and desktop windows are Fixtures and never Clients.

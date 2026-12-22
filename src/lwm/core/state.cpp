@@ -158,9 +158,13 @@ bool State::shows(size_t monitor, size_t workspace) const
     return workspace == monitors_[monitor].current_workspace;
 }
 
+// Dismissing a scratchpad hides its dialogs with it.
 bool State::in_view(Client const& client) const
 {
-    return !client.iconic && (client.sticky || shows(client.monitor, client.workspace));
+    for (auto const* node = &client; node; node = find(node->transient_for))
+        if (node->iconic)
+            return false;
+    return client.sticky || shows(client.monitor, client.workspace);
 }
 
 xcb_window_t State::fullscreen_owner(size_t monitor) const
@@ -173,13 +177,15 @@ xcb_window_t State::fullscreen_owner(size_t monitor) const
     return owner ? owner->id : XCB_NONE;
 }
 
-// A fullscreen window keeps its dialogs, and theirs, on screen.
+// A fullscreen window keeps its dialogs, and theirs, on screen. A scratchpad summoned
+// since it became fullscreen shows over it, with its own.
 bool State::View::suppressed(Client const& client) const
 {
     if (owner == XCB_NONE)
         return false;
+    auto claim = state.require(owner).fullscreen_claim;
     for (auto const* node = &client; node; node = state.find(node->transient_for))
-        if (node->id == owner)
+        if (node->id == owner || node->summoned > claim)
             return false;
     return true;
 }
@@ -215,7 +221,7 @@ xcb_window_t State::fallback(size_t monitor) const
 // Brings a client into view in place: shown, its monitor focused, its workspace current.
 void State::show(Client const& client)
 {
-    iconic(client.id, false);
+    for (auto const* node = &client; node; node = find(node->transient_for)) iconic(node->id, false);
     focus_monitor(client.monitor);
     if (!client.sticky)
         switch_workspace(client.monitor, client.workspace).value();
@@ -355,6 +361,7 @@ std::expected<void, std::string> State::relocate(
     auto& client = clients_.at(id);
     bool tiled = client.tiled();
     size_t source = client.monitor;
+    size_t source_workspace = client.workspace;
     if (source == monitor && client.workspace == workspace)
     {
         if (!tiled || !tile_index)
@@ -400,6 +407,10 @@ std::expected<void, std::string> State::relocate(
         client.mru_order = next_recency_++;
     if (active_window_ == id && in_view(client))
         focus_monitor(monitor);
+    // Dialogs beside their window go with it.
+    for (auto const& [child_id, child] : clients_)
+        if (child.transient_for == id && child.monitor == source && child.workspace == source_workspace)
+            relocate(child_id, monitor, workspace, RelocationGeometry::Translate).value();
     return { };
 }
 
@@ -494,6 +505,8 @@ void State::iconic(xcb_window_t id, bool enabled)
     assert(!enabled || is_scratchpad(id));
     auto& c = edit(id);
     c.iconic = enabled;
+    if (enabled)
+        c.summoned = 0;
     // Restoring a fullscreen client makes it the preferred owner again.
     if (!enabled && c.fullscreen())
         request_fullscreen(id);
@@ -739,9 +752,7 @@ restart::Snapshot State::snapshot() const
     snapshot.monitors = monitors_;
     snapshot.heads = std::ranges::to<std::vector>(topology_.outputs | std::views::transform(&Topology::Output::name));
     for (auto const* client : clients_by_order()) snapshot.clients.push_back(*client);
-    for (auto const& slot : named_scratchpads_)
-        if (slot.claimed_window() != XCB_NONE || slot.pending_launch())
-            snapshot.named_scratchpads.push_back(slot);
+    snapshot.scratchpads = scratchpads_;
     snapshot.pool = scratchpad_pool_;
     return snapshot;
 }

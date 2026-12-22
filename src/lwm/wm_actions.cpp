@@ -1,6 +1,7 @@
 #include "lwm/core/overloaded.hpp"
 #include "lwm/core/log.hpp"
 #include "wm.hpp"
+#include <chrono>
 
 namespace lwm {
 
@@ -100,22 +101,18 @@ Result WindowManager::execute(Action const& action, std::string_view source, xcb
         [&](ResetRatios const&) { state_.reset_ratios(monitor); },
         [&](ScratchpadStash const&) { on_active([&](auto& c) { state_.stash(c.id); }); },
         [&](ScratchpadCycle const&) { state_.cycle_scratchpad_pool(); },
-        // A pending launch begins only after process creation succeeds.
         [&](ScratchpadToggle const& toggle)
         {
-            auto launch = state_.toggle_scratchpad(toggle.value);
+            // Monotonic time keeps its meaning across an exec restart.
+            auto uptime = std::chrono::steady_clock::now().time_since_epoch();
+            auto now = std::chrono::duration_cast<std::chrono::milliseconds>(uptime).count();
+            auto launch = state_.toggle_scratchpad(toggle.value, now);
             if (!launch)
                 return fail(launch.error());
             if (*launch && !launch_program((*launch)->spawn, "scratchpad"))
                 return fail("launch failed");
             if (*launch)
-                state_.scratchpad_pending(toggle.value, true);
-        },
-        [&](ScratchpadCancelLaunch const& cancel)
-        {
-            if (!state_.named_scratchpad(cancel.value))
-                return fail("unknown scratchpad: " + cancel.value);
-            state_.scratchpad_pending(cancel.value, false);
+                state_.scratchpad_launched(toggle.value, now);
         },
         [&](NotifyAttention const& attention)
         {

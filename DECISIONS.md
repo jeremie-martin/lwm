@@ -388,3 +388,17 @@ holds only a window or a split and reads the current layout at each motion, so a
 a new window or another client's request no longer ends it. Resizing moves the corner
 nearest the pointer; always moving the bottom right made pulling the top left outward
 shrink the window.
+
+## Summon and dismiss scratchpads (2026-12-22)
+
+A scratchpad is a window summoned to where the user is and dismissed again. Toggling a name
+launched a second copy when a matching window was already open, did nothing forever when a
+launch produced no window, and was invisible under a fullscreen window, only to pop up when
+that ended. Stash ignored recalled, named and fullscreen windows, and dismissed windows left
+their dialogs behind. Named slots also carried a three-way window value and were rebuilt in
+step with the configuration; now only names in use are recorded.
+
+Toggles wait 5 seconds after a launch because held keys repeat, so relaunching or cancelling
+on every press would launch many. That retires `scratchpad cancel-launch`. A dialog mapped
+for a dismissed window starts hidden, as it does for a window on another workspace. Slots and
+a pool stay separate records, as decided on 2026-10-06.

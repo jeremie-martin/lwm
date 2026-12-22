@@ -45,13 +45,13 @@ TEST_CASE("Registration attaches tiles and removal releases every membership", "
     CHECK(workspace.windows == std::vector<xcb_window_t>{ 1, 3 });
     test::focus(state, 1);
     test::focus(state, 3);
-    state.claim_scratchpad(3, ScratchpadConfig{ .name = "term" });
-    state.pool_scratchpad(2);
+    state.claim_scratchpad(3, "term");
+    test::pool(state, 2);
     state.erase(3);
     state.settle();
     CHECK(workspace.windows == std::vector<xcb_window_t>{ 1 });
     CHECK(state.active_window() == 1);
-    CHECK(state.named_scratchpad("term")->claimed_window() == XCB_NONE);
+    CHECK(test::claimed(state, "term") == XCB_NONE);
     state.erase(2);
     CHECK(state.scratchpad_pool().empty());
 
@@ -190,7 +190,7 @@ TEST_CASE("Type and transient updates change only default modes", "[state][mode]
     test::window_type(state, 1, WindowType::Dialog);
     CHECK(state.require(1).tiled());
     add(state, 2);
-    state.pool_scratchpad(2);
+    test::pool(state, 2);
     test::window_type(state, 2, WindowType::Dialog);
     CHECK(state.require(2).tiled());
     // Runtime conversion into a dock type has no normal default.
@@ -286,9 +286,9 @@ TEST_CASE(
     }
     SECTION("Intermediate visibility does not rewrite ancestry")
     {
-        test::iconic(state, 2, true);
-        CHECK(state.visible(state.require(3)));
-        state.relocate(2, 1, 1).value();
+        state.sticky(3, true);
+        state.relocate(2, 0, 1).value();
+        CHECK_FALSE(state.visible(state.require(2)));
         CHECK(state.visible(state.require(3)));
     }
     SECTION("Each monitor applies its own owner")
@@ -429,20 +429,20 @@ TEST_CASE("Scratchpad names and the pool are the only membership records", "[sta
     test::configure(state, [](Config& config) { config.scratchpads = { { .name = "a" }, { .name = "b" } }; });
     add(state, 1);
     add(state, 2);
-    state.scratchpad_pending("a", true);
-    CHECK(state.named_scratchpad("a")->pending_launch());
-    state.pool_scratchpad(1);
-    state.claim_scratchpad(1, ScratchpadConfig{ .name = "a" });
-    CHECK_FALSE(state.pooled(1));
-    CHECK(state.scratchpad_claim(1)->name == "a");
-    state.pool_scratchpad(1);
-    CHECK_FALSE(state.pooled(1));
+    state.scratchpad_launched("a", 0);
+    CHECK(test::waiting(state, "a"));
+    test::pool(state, 1);
+    state.claim_scratchpad(1, "a");
+    CHECK_FALSE(test::pooled(state, 1));
+    CHECK(test::claimed(state, "a") == 1);
+    test::pool(state, 1);
+    CHECK_FALSE(test::pooled(state, 1));
     // Surviving names keep claims; removed names release and deiconify windows.
-    state.claim_scratchpad(2, ScratchpadConfig{ .name = "b" });
+    state.claim_scratchpad(2, "b");
     test::iconic(state, 2, true);
     test::configure(state, [](Config& config) { config.scratchpads = { { .name = "a" } }; });
-    CHECK(state.scratchpad_claim(1));
-    CHECK_FALSE(state.scratchpad_claim(2));
+    CHECK(state.is_scratchpad(1));
+    CHECK_FALSE(state.is_scratchpad(2));
     CHECK_FALSE(state.require(2).iconic);
 }
 
@@ -1075,10 +1075,10 @@ TEST_CASE("A pending launch claims its window before an empty slot listed first"
     ScratchpadConfig scratch{ .name = "scratch" }, notes{ .name = "notes" };
     scratch.match.class_regex = notes.match.class_regex = std::regex("term");
     test::configure(state, [&](Config& config) { config.scratchpads = { scratch, notes }; });
-    state.scratchpad_pending("notes", true);
+    state.scratchpad_launched("notes", 0);
     state.admit({ .id = 1, .properties = { .wm_class = "term", .wm_class_name = "term" } });
-    CHECK(state.named_scratchpad("notes")->claimed_window() == 1);
-    CHECK(state.named_scratchpad("scratch")->claimed_window() == XCB_NONE);
+    CHECK(test::claimed(state, "notes") == 1);
+    CHECK(test::claimed(state, "scratch") == XCB_NONE);
     CHECK_FALSE(state.require(1).iconic);
 }
 
@@ -1131,15 +1131,15 @@ TEST_CASE("Toggling a shown scratchpad that refuses focus hides it", "[state][sc
     term.match.class_regex = std::regex("term");
     test::configure(state, [&](Config& config) { config.scratchpads = { term }; });
     state.admit({ .id = 1 });
-    state.scratchpad_pending("term", true);
+    state.scratchpad_launched("term", 0);
     state.admit({ .id = 2, .properties = { .wm_class = "term", .wm_class_name = "term", .accepts_input = false } });
     state.settle();
     REQUIRE_FALSE(state.require(2).iconic);
     REQUIRE(state.active_window() == 1);
 
-    REQUIRE(state.toggle_scratchpad("term").value() == nullptr);
+    REQUIRE(state.toggle_scratchpad("term", 0).value() == nullptr);
     CHECK(state.require(2).iconic);
-    REQUIRE(state.toggle_scratchpad("term").value() == nullptr);
+    REQUIRE(state.toggle_scratchpad("term", 0).value() == nullptr);
     CHECK_FALSE(state.require(2).iconic);
 
     state.admit({ .id = 3, .properties = { .accepts_input = false } });

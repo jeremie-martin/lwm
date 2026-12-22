@@ -109,7 +109,7 @@ void State::admit(WindowObservation const& window)
     if (auto const& admitted = require(window.id); !window.unfocused && admitted.monitor == focused_monitor_ && focusable(admitted))
         select_focus(window.id);
     if (scratchpad)
-        claim_scratchpad(window.id, *scratchpad);
+        claim_scratchpad(window.id, scratchpad->name);
 }
 
 // Private intent is installed whole; adopt() reconciles it with the outputs,
@@ -128,7 +128,7 @@ void State::restore(restart::Snapshot const& snapshot)
         clients_.try_emplace(client.id, client);
         next_order_ = std::max(next_order_, client.order + 1);
         next_recency_ = std::max(next_recency_, client.mru_order + 1);
-        next_claim_ = std::max(next_claim_, client.fullscreen_claim + 1);
+        next_claim_ = std::max({ next_claim_, client.fullscreen_claim + 1, client.summoned + 1 });
     }
     // Fullscreen monitor hints index the predecessor's server order.
     if (!std::ranges::equal(snapshot.heads, topology_.outputs, { }, { }, &Topology::Output::name))
@@ -136,7 +136,7 @@ void State::restore(restart::Snapshot const& snapshot)
     monitors_ = snapshot.monitors;
     focused_monitor_ = snapshot.focused_monitor;
     active_window_ = snapshot.active;
-    named_scratchpads_ = snapshot.named_scratchpads;
+    scratchpads_ = snapshot.scratchpads;
     scratchpad_pool_ = snapshot.pool;
 }
 
@@ -221,7 +221,7 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
     select_focus(active && focusable(*active) ? active->id : fallback(focused_monitor_));
     // Pending launches claim only windows that mapped while the WM was absent; saved
     // clients keep the roles they had, as without a restart.
-    for (auto* window : newcomers | std::views::keys) claim_pending_scratchpad(window->id);
+    for (auto* window : newcomers | std::views::keys) claim_waiting_scratchpad(window->id);
 }
 
 // Joins a newcomer to its parent, then applies its hints and rule. Returns whether
@@ -383,7 +383,7 @@ void State::describe(xcb_window_t id, WindowProperties properties)
     if (!reclassified && !renamed)
         return;
     bool rematched = assign(client.rule, matching_rule(client));
-    if (!claim_pending_scratchpad(id) && rematched)
+    if (!claim_waiting_scratchpad(id) && rematched)
         apply_rule(id);
 }
 

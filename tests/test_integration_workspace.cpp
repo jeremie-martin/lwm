@@ -495,7 +495,7 @@ TEST_CASE("Integration: restart consumes its handoff and rejects damaged snapsho
     SECTION("Current format with trailing data") { snapshot += "{}"; }
     SECTION("Current format with conflicting scratchpad ownership")
     {
-        graph["named_scratchpads"] = JsonValue::array({ { { "name", "saved" }, { "window", first } } });
+        graph["scratchpads"] = { { "saved", { { "window", first }, { "launched", 0 } } } };
         graph["pool"] = JsonValue::array({ first });
         snapshot = graph.dump();
     }

@@ -248,10 +248,7 @@ match = { class = "LaunchTest" }
     }
 }
 
-TEST_CASE(
-    "Integration: pending launches require explicit cancellation and late windows remain claimable",
-    "[integration][scratchpad][launch][sequence]"
-)
+TEST_CASE("Integration: a held key launches once and a late window is still summoned", "[integration][scratchpad][launch]")
 {
     auto env = TestEnvironment::create(R"(
 [[scratchpads]]
@@ -259,27 +256,52 @@ name = "late"
 spawn = ["sh", "-c", 'printf "launch\n" >> "$XDG_RUNTIME_DIR/launches"']
 match = { class = "LaunchTest" }
 )");
-    REQUIRE(send_ipc_command("scratchpad toggle late") == "ok");
     auto launches = std::filesystem::path(env.wm.runtime_dir()) / "launches";
-    REQUIRE(wait_for_condition([&] { return read_text_file(launches) == "launch\n"; }));
-    REQUIRE(send_ipc_command("scratchpad toggle late") == "ok");
-    // The acknowledged toggle has returned from spawning. Wait for any child
-    // to finish before counting invocations, so scheduling cannot hide a duplicate.
+    for (int i = 0; i < 5; ++i) ipc_ok("scratchpad toggle late");
+    // Toggles return after spawning. Wait for any child to finish before counting.
     auto children = std::filesystem::path("/proc") / std::to_string(env.wm.pid()) / "task"
         / std::to_string(env.wm.pid()) / "children";
-    REQUIRE(std::filesystem::exists(children));
     REQUIRE(wait_for_condition([&] { return read_text_file(children).empty(); }));
-    REQUIRE(read_text_file(launches) == "launch\n");
-    auto pending = [] { return ipc_json("scratchpad list")["named"][0]["pending"]; };
-    CHECK(pending() == true);
-    REQUIRE(send_ipc_command("scratchpad cancel-launch late") == "ok");
-    CHECK(pending() == false);
+    CHECK(read_text_file(launches) == "launch\n");
+    CHECK(ipc_json("scratchpad list")["named"][0]["pending"] == true);
     auto window = create_window(env.conn, 10, 10, 240, 160);
     set_window_wm_class(env.conn, window, "launch", "LaunchTest");
-    map_window(env.conn, window);
-    REQUIRE(wait_for_condition([&] { return ipc_json("scratchpad list")["named"][0]["window"] == window; }));
-    REQUIRE(send_ipc_command("scratchpad toggle late") == "ok");
-    REQUIRE(wait_for_condition([&] { return !is_hidden(env.conn, window); }));
+    REQUIRE(map_until_active(env.conn, window));
+    CHECK(ipc_json("scratchpad list")["named"][0]["window"] == window);
+}
+
+TEST_CASE("Integration: a scratchpad and its dialog show over a fullscreen window", "[integration][scratchpad][stacking]")
+{
+    auto env = TestEnvironment::create(scratchpad_match_config());
+    auto& conn = env.conn;
+    auto video = create_window(conn, 10, 10, 240, 160);
+    REQUIRE(map_until_active(conn, video));
+    request_state(conn, video, StateAction::add, "_NET_WM_STATE_FULLSCREEN");
+    REQUIRE(wait_for_state(conn, video, "_NET_WM_STATE_FULLSCREEN"));
+    auto pad = create_window(conn, 10, 10, 240, 160);
+    set_window_wm_class(conn, pad, "scratchpad-instance", "ScratchpadClass");
+    map_window(conn, pad);
+    REQUIRE(wait_for_condition([&] { return is_hidden(conn, pad); }));
+    ipc_ok("scratchpad toggle terminal");
+    REQUIRE(wait_for_active_window(conn, pad));
+    CHECK_FALSE(is_hidden(conn, pad));
+    CHECK(is_stacked_above(conn, pad, video));
+    auto dialog = create_window(conn, 10, 10, 100, 80);
+    set_transient_for(conn, dialog, pad);
+    REQUIRE(map_until_active(conn, dialog));
+    CHECK(is_stacked_above(conn, dialog, pad));
+    // Dismissing takes the dialog along and leaves the fullscreen window in charge.
+    ipc_ok("window focus " + std::to_string(pad));
+    ipc_ok("scratchpad toggle terminal");
+    CHECK(is_hidden(conn, pad));
+    CHECK(is_hidden(conn, dialog));
+    REQUIRE(wait_for_active_window(conn, video));
+    ipc_ok("scratchpad toggle terminal");
+    CHECK_FALSE(is_hidden(conn, pad));
+    CHECK_FALSE(is_hidden(conn, dialog));
+    // A newer fullscreen request covers it again.
+    request_state(conn, video, StateAction::add, "_NET_WM_STATE_FULLSCREEN");
+    REQUIRE(wait_for_condition([&] { return is_hidden(conn, pad); }));
 }
 
 TEST_CASE("Integration: spawned commands do not inherit WM descriptors", "[integration][launch]")
@@ -321,15 +343,9 @@ match = { class = "LaunchTest", title = "ready" }
         / std::to_string(env.wm.pid()) / "children";
     REQUIRE(wait_for_condition([&] { return read_text_file(children).empty(); }));
     CHECK(read_text_file(launches) == "launch\n");
-    auto arrival = GENERATE("map", "metadata", "cancelled");
+    auto arrival = GENERATE("map", "metadata");
     CAPTURE(failed_exec, arrival);
-    bool cancelled = std::string_view(arrival) == "cancelled";
     bool late_metadata = std::string_view(arrival) == "metadata";
-    if (cancelled)
-    {
-        ipc_ok("scratchpad cancel-launch late");
-        REQUIRE(scratchpads()["named"][0]["pending"] == false);
-    }
     auto window = create_window(conn, 10, 10, 240, 160);
     set_window_wm_class(conn, window, "launch", "LaunchTest");
     // A matching title arrives after registration; this must fulfill the same
@@ -344,13 +360,8 @@ match = { class = "LaunchTest", title = "ready" }
     }
     REQUIRE(wait_for_condition([&] { return scratchpads()["named"][0]["window"] == window; }));
     CHECK(scratchpads()["named"][0]["pending"] == false);
-    if (cancelled)
-        REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }));
-    else
-    {
-        REQUIRE(wait_for_active_window(conn, window));
-        CHECK_FALSE(is_hidden(conn, window));
-    }
+    REQUIRE(wait_for_active_window(conn, window));
+    CHECK_FALSE(is_hidden(conn, window));
 }
 
 TEST_CASE("Integration: a pending scratchpad can arrive during exec handoff", "[integration][scratchpad][restart]")

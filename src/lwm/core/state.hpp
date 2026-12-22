@@ -259,19 +259,18 @@ public:
     void adjust_ratio(double delta);
     void reset_ratios(size_t monitor);
 
-    // Scratchpads: the named slots and the pool are the only membership records.
-    std::vector<NamedScratchpad> const& named_scratchpads() const { return named_scratchpads_; }
+    // Scratchpads: windows summoned to the current workspace and dismissed. The names in
+    // use and the pool of stashed windows are the only membership records.
+    Scratchpads const& scratchpads() const { return scratchpads_; }
     std::vector<xcb_window_t> const& scratchpad_pool() const { return scratchpad_pool_; }
-    NamedScratchpad const* named_scratchpad(std::string_view name) const;
-    NamedScratchpad const* scratchpad_claim(xcb_window_t id) const;
-    bool pooled(xcb_window_t id) const;
-    void claim_scratchpad(xcb_window_t id, ScratchpadConfig const& config);
-    // Returns the configuration whose command the shell should launch, if any.
-    std::expected<ScratchpadConfig const*, std::string> toggle_scratchpad(std::string_view name);
-    void scratchpad_pending(std::string_view name, bool pending);
-    bool pool_scratchpad(xcb_window_t id);
-    // Hide the client in the pool. Claims, fullscreen and iconic clients are left
-    // alone.
+    bool is_scratchpad(xcb_window_t id) const;
+    void claim_scratchpad(xcb_window_t id, std::string const& name);
+    // Summons, focuses or dismisses the named window, taking a matching one that is
+    // already open. Otherwise returns the configuration whose command the shell should
+    // launch, unless a recent launch may still open its window.
+    std::expected<ScratchpadConfig const*, std::string> toggle_scratchpad(std::string_view name, int64_t now);
+    void scratchpad_launched(std::string const& name, int64_t now);
+    // Dismisses a window; one without a scratchpad name goes on top of the pool.
     void stash(xcb_window_t id);
     // Recall or focus the pool target; an active local target rotates the pool.
     void cycle_scratchpad_pool();
@@ -306,7 +305,7 @@ private:
     Clients clients_;
     Fixtures fixtures_;
     std::vector<Monitor> monitors_;
-    std::vector<NamedScratchpad> named_scratchpads_;
+    Scratchpads scratchpads_;
     std::vector<xcb_window_t> scratchpad_pool_;
     xcb_window_t active_window_ = XCB_NONE;
     size_t focused_monitor_ = 0;
@@ -394,17 +393,10 @@ private:
     void focus_recent(size_t monitor);
 
     // Scratchpads
-    auto* slot(this auto& self, std::string_view name)
-    {
-        auto& slots = self.named_scratchpads_;
-        auto it = std::ranges::find(slots, name, &NamedScratchpad::name);
-        return it == slots.end() ? nullptr : &*it;
-    }
-    bool is_scratchpad(xcb_window_t id) const { return scratchpad_claim(id) || pooled(id); }
-    ScratchpadConfig const* match_scratchpad(Client const& client, bool pending_only = false) const;
-    bool claim_pending_scratchpad(xcb_window_t id);
-    bool toggle_claim(xcb_window_t id, ScratchpadConfig const* config = nullptr);
-    void show_scratchpad(xcb_window_t id, ScratchpadConfig const* config = nullptr);
+    ScratchpadConfig const* match_scratchpad(Client const& client, bool waiting_only = false) const;
+    bool claim_waiting_scratchpad(xcb_window_t id);
+    bool toggle_summoned(xcb_window_t id, ScratchpadConfig const* config = nullptr);
+    void summon(xcb_window_t id, ScratchpadConfig const* config = nullptr);
     void release_scratchpad(xcb_window_t id);
     void reconcile_scratchpads();
 

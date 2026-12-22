@@ -19,7 +19,7 @@ TEST_CASE("Model validation accepts reachable states with independent fullscreen
     state.fullscreen(1, true);
     test::iconic(state, 1, true);
     state.fullscreen(2, true);
-    state.pool_scratchpad(3);
+    test::pool(state, 3);
     state.focus(2);
     CHECK_FALSE(invariants::validate(state));
 }
@@ -118,12 +118,13 @@ TEST_CASE("Generated State operation sequences preserve model invariants", "[inv
                 trace.push_back("swap");
                 break;
             case 10:
-                state.pool_scratchpad(window);
+                test::pool(state, window);
                 trace.push_back("pool");
                 break;
             case 11:
-                if (auto const* name = pick(2) ? "a" : "b"; state.named_scratchpad(name))
-                    state.claim_scratchpad(window, ScratchpadConfig{ .name = name });
+                if (auto const* name = pick(2) ? "a" : "b"; test::claimed(state, name) == XCB_NONE
+                    && std::ranges::contains(state.config().scratchpads, name, &ScratchpadConfig::name))
+                    state.claim_scratchpad(window, name);
                 trace.push_back("claim");
                 break;
             case 12:
@@ -190,18 +191,14 @@ TEST_CASE("Live ownership uses the same persistent graph validation as restart",
     add(state, 1);
     state.insert_fixture(2, WindowRole::Dock);
     REQUIRE_FALSE(invariants::validate(state));
-    SECTION("Pool cannot own a fixture") { state.pool_scratchpad(2); }
-    SECTION("Named claim refuses an unmanaged ID; malformed snapshots still reject it")
+    auto snapshot = state.snapshot();
+    SECTION("Pool cannot own a fixture") { snapshot.pool.push_back(2); }
+    SECTION("A name cannot own an unmanaged window") { snapshot.scratchpads["named"].window = 999; }
+    SECTION("A window cannot have two names")
     {
-        state.claim_scratchpad(999, ScratchpadConfig{ .name = "named" });
-        CHECK_FALSE(invariants::validate(state));
-        auto snapshot = state.snapshot();
-        snapshot.named_scratchpads.push_back({ "named", 999 });
-        CHECK(invariants::validate(snapshot));
-        CHECK_FALSE(restart::decode(restart::encode(snapshot)));
-        return;
+        snapshot.scratchpads["named"].window = 1;
+        snapshot.scratchpads["other"].window = 1;
     }
-    CHECK(invariants::validate(state));
-    CHECK(invariants::validate(state.snapshot()));
-    CHECK_FALSE(restart::decode(restart::encode(state.snapshot())));
+    CHECK(invariants::validate(snapshot));
+    CHECK_FALSE(restart::decode(restart::encode(snapshot)));
 }

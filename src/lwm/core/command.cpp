@@ -115,7 +115,6 @@ constexpr CommandSpec specs[] = {
     fixed<ScratchpadStash>("scratchpad stash", "stash the active window"),
     fixed<ScratchpadCycle>("scratchpad cycle", "cycle the scratchpad pool"),
     takes<ScratchpadToggle, text>("scratchpad toggle NAME", "toggle a named scratchpad"),
-    takes<ScratchpadCancelLaunch, text>("scratchpad cancel-launch NAME", "cancel pending launch state"),
     fixed<Query, Query::ScratchpadList>("scratchpad list", "print scratchpads as JSON"),
 };
 
@@ -147,8 +146,8 @@ std::span<CommandSpec const> command_specs() { return specs; }
 
 bool valid_scratchpad_name(std::string_view name)
 {
-    auto request = parse_command("scratchpad cancel-launch " + std::string(name));
-    return request && std::get<ScratchpadCancelLaunch>(std::get<Action>(*request)).value == name;
+    auto request = parse_command("scratchpad toggle " + std::string(name));
+    return request && std::get<ScratchpadToggle>(std::get<Action>(*request)).value == name;
 }
 
 std::expected<Request, std::string> parse_command(std::string_view text)

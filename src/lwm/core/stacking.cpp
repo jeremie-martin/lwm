@@ -52,6 +52,9 @@ std::vector<xcb_window_t> compute_order(State const& state, std::span<State::Pro
     {
         bool visible = presentation.has_value();
         auto layer = !visible && state.in_view(*client) ? Tier::Below : tier(*client);
+        // A visible scratchpad shares the tier of the fullscreen window it was summoned over.
+        if (visible && client->summoned && state.fullscreen_owner(client->monitor) != XCB_NONE)
+            layer = Tier::Fullscreen;
         bool floating = !client->tiled();
         xcb_window_t parent = visible && floating ? client->transient_for : XCB_NONE;
         ranks.push_back(

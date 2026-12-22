@@ -80,6 +80,7 @@ inline std::optional<Violation> validate(restart::Snapshot const& graph, uint64_
             "Client fullscreen claim is invalid or duplicated",
             client.id
         );
+        check(valid_rank(client.summoned, claims), "Client summoning rank is invalid or duplicated", client.id);
         auto const* floating = std::get_if<FloatingMode>(&client.mode);
         auto frame = floating ? floating->geometry : std::get<TiledMode>(client.mode).floating;
         check(!client.fullscreen() || !floating || !floating->maximized(), "Fullscreen client is maximized", client.id);
@@ -106,17 +107,13 @@ inline std::optional<Violation> validate(restart::Snapshot const& graph, uint64_
                 );
             }
     std::unordered_set<xcb_window_t> claimed;
-    std::unordered_set<std::string> names;
     auto check_claim = [&](xcb_window_t id)
     { check(clients.contains(id) && claimed.insert(id).second, "Scratchpad ownership is missing or duplicated", id); };
-    for (auto const& slot : graph.named_scratchpads)
+    for (auto const& [name, scratchpad] : graph.scratchpads)
     {
-        check(
-            command::valid_scratchpad_name(slot.name) && names.insert(slot.name).second,
-            "Named scratchpad identity is unaddressable or duplicated"
-        );
-        if (slot.window)
-            check_claim(*slot.window);
+        check(command::valid_scratchpad_name(name), "Scratchpad name is unaddressable");
+        if (scratchpad.window != XCB_NONE)
+            check_claim(scratchpad.window);
     }
     for (auto id : graph.pool) check_claim(id);
     for (auto const& client : graph.clients)
@@ -144,7 +141,7 @@ inline std::optional<Violation> validate(State const& state)
     for (auto const& [id, client] : state.clients())
     {
         if (id != client.id || client.order >= state.next_order() || client.mru_order >= state.next_recency()
-            || client.fullscreen_claim >= state.next_claim())
+            || client.fullscreen_claim >= state.next_claim() || client.summoned >= state.next_claim())
             return Violation{ "Client registry identity is inconsistent or a rank exceeds its bound", id };
     }
     for (auto const& [id, fixture] : state.fixtures())

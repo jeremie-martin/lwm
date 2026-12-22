@@ -112,7 +112,8 @@ Authoritative state:
 | `user_time_` | When the user last chose a window |
 | `Client::fullscreen_claim` | Fullscreen claim rank, newest highest; zero means not fullscreen |
 | `active_window` | Final selected managed window, or none |
-| Named scratchpad slots and pool | The only scratchpad membership records |
+| `scratchpads_` and the pool | The only scratchpad membership records |
+| `Client::summoned` | Rank among fullscreen claims of the last summoning; zero when dismissed |
 | `drag_` | The current pointer interaction, if any |
 
 Use `find()` where a window may be unmanaged; use `require()` once ownership is
@@ -236,7 +237,7 @@ if it became ineligible.
 
 `insert()`, `erase()`, `withdraw()`, `relocate()` and `floating()` own membership and focus
 consequences. Relocating the active client follows a shown destination or chooses
-replacement focus on the source monitor. A floating rectangle may be preserved, centered or translated when the
+replacement focus on the source monitor. Dialogs beside a relocated window go with it. A floating rectangle may be preserved, centered or translated when the
 monitor changes. Application and user floating geometry joins the monitor under its
 center.
 
@@ -282,7 +283,7 @@ and acknowledges every outstanding ConfigureRequest, always with the model recta
 
 A client is in view when it is not iconic and is sticky or on its monitor's current
 workspace. The newest fullscreen claim in view owns its monitor and suppresses other normal
-clients except its managed transient descendants. Each monitor view resolves its owner once
+clients except its managed transient descendants and scratchpads summoned since. Each monitor view resolves its owner once
 and lives only for that read of State. Descent is a walk up the managed parents, through
 hidden or off-monitor ones too. `acyclic()` drops a parent link that would close a cycle
 when the property arrives, so every such walk ends and no reader handles cycles.
@@ -338,11 +339,14 @@ the drop slot is translated into a membership index without reordering hidden me
 or sticky guests. A drag ends when its window can no longer be seen or becomes
 fullscreen, when its split or workspace is gone, and on topology change and restart.
 
-Named scratchpad slots are empty, launch-pending or claimed; the pool is an ordered
-list whose last entry is the recall target. Both hold ordinary clients and hide them
-with iconic state. Removing members preserves the remaining order. A toggle can ask
-the shell to launch; the slot becomes pending only after process creation succeeds.
-Claims and pending launches survive reload and restart while their names survive.
+`scratchpads_` holds the names in use, each with its window or the time of a launch still
+waiting for one; the pool is an ordered list whose last entry is the recall target. Both
+hold ordinary clients and dismiss them with iconic state, which hides their dialogs too.
+Removing members preserves the remaining order. A toggle takes an open matching window
+before asking the shell to launch; waiting begins only after process creation succeeds.
+`summon()` gives a window a rank from the fullscreen claim counter, so it shows over older
+claims and yields to newer ones. Claims and waiting launches survive reload and restart
+while their names survive.
 
 ## Configuration and IPC
 

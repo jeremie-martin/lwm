@@ -251,7 +251,6 @@ Action parse_binding(schema::BindAction const& input, Config const& config)
                     [&](action::MoveToWorkspace const& a) { parse_workspace_index(a.value, config); },
                     [&](action::SetRatio const& a) { require_ratio(a.value, config.layout); },
                     [&](action::ScratchpadToggle const& a) { require_scratchpad(a.value, config); },
-                    [&](action::ScratchpadCancelLaunch const& a) { require_scratchpad(a.value, config); },
                     [](auto const&) { } },
         *operation
     );

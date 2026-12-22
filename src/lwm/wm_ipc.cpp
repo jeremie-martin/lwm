@@ -97,8 +97,13 @@ StateView view(State const& state)
                                          c->urgency.active(),
                                          c->sticky,
                                          c->iconic });
-    for (auto const& slot : state.named_scratchpads())
-        view.scratchpads.named.push_back({ slot.name, slot.claimed_window(), slot.pending_launch() });
+    for (auto const& config : state.config().scratchpads)
+    {
+        auto it = state.scratchpads().find(config.name);
+        bool used = it != state.scratchpads().end();
+        auto window = used ? it->second.window : xcb_window_t{ XCB_NONE };
+        view.scratchpads.named.push_back({ config.name, window, used && window == XCB_NONE });
+    }
     return view;
 }
 

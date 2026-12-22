@@ -71,12 +71,33 @@ inline void focus(State& state, xcb_window_t id)
 }
 
 // Hiding is reachable only through scratchpad ownership, including fullscreen
-// clients that the generic stash interaction deliberately does not accept.
+// clients.
 inline void iconic(State& state, xcb_window_t id, bool enabled)
 {
-    if (enabled)
-        state.pool_scratchpad(id);
+    if (enabled && !state.is_scratchpad(id))
+        state.stash(id);
     state.iconic(id, enabled);
+}
+
+// A pooled window that is showing.
+inline void pool(State& state, xcb_window_t id)
+{
+    if (state.is_scratchpad(id))
+        return;
+    state.stash(id);
+    state.iconic(id, false);
+}
+inline bool pooled(State const& state, xcb_window_t id) { return std::ranges::contains(state.scratchpad_pool(), id); }
+
+// The window a scratchpad name holds, if any, and whether it waits for a launch.
+inline xcb_window_t claimed(State const& state, std::string_view name)
+{
+    auto it = state.scratchpads().find(name);
+    return it == state.scratchpads().end() ? xcb_window_t{ XCB_NONE } : it->second.window;
+}
+inline bool waiting(State const& state, std::string_view name)
+{
+    return state.scratchpads().contains(name) && claimed(state, name) == XCB_NONE;
 }
 
 // One changed application property, as its notification delivers it.

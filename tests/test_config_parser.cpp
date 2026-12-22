@@ -555,7 +555,7 @@ match = { class = "Term" }
 "super+r" = "ratio set 0.4"
 "super+l" = "ratio adjust 0.05"
 "super+e" = "exec /usr/local/bin/lwm"
-"super+c" = "scratchpad cancel-launch term"
+"super+c" = "scratchpad toggle term"
 "super+n" = "workspace next"
 
 )");
@@ -565,7 +565,7 @@ match = { class = "Term" }
     CHECK(binds.at({ XCB_MOD_MASK_4, XK_r }) == Action{ action::SetRatio{ 0.4 } });
     CHECK(binds.at({ XCB_MOD_MASK_4, XK_l }) == Action{ action::AdjustRatio{ 0.05 } });
     CHECK(binds.at({ XCB_MOD_MASK_4, XK_e }) == Action{ action::Restart{ "/usr/local/bin/lwm" } });
-    CHECK(binds.at({ XCB_MOD_MASK_4, XK_c }) == Action{ action::ScratchpadCancelLaunch{ "term" } });
+    CHECK(binds.at({ XCB_MOD_MASK_4, XK_c }) == Action{ action::ScratchpadToggle{ "term" } });
     CHECK(binds.at({ XCB_MOD_MASK_4, XK_n }) == Action{ action::CycleWorkspace{ 1 } });
 
     for (auto const* text : { "[binds]\n\"super+a\" = 'layout set spiral'\n",
@@ -741,7 +741,7 @@ TEST_CASE("Bindings use the shared command grammar and reject non-actions", "[co
     }
     for (std::string text : { "state", "window list", "version", "watch",
                              "workspace switch 10", "window to-workspace 10", "monitor focus up",
-                             "scratchpad toggle missing", "scratchpad cancel-launch missing", "ratio set 0.99" })
+                             "scratchpad toggle missing", "scratchpad cancel-launch term", "ratio set 0.99" })
     {
         CAPTURE(text);
         CHECK_FALSE(load_from_string("[binds]\n'F1' = '" + text + "'\n"));
@@ -858,7 +858,7 @@ TEST_CASE("Scratchpad declarations are addressable by the command grammar", "[co
         CHECK_FALSE(command::valid_scratchpad_name(name));
     }
     CHECK_FALSE(command::valid_scratchpad_name(std::string("term\0inal", 9)));
-    constexpr auto prefix = std::string_view("scratchpad cancel-launch ");
+    constexpr auto prefix = std::string_view("scratchpad toggle ");
     std::string longest(command::max_request_bytes - prefix.size() - 1, 'a');
     CHECK(command::valid_scratchpad_name(longest));
     CHECK_FALSE(command::valid_scratchpad_name(longest + 'a'));

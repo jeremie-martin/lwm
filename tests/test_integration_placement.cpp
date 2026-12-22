@@ -306,7 +306,7 @@ TEST_CASE(
     auto normal = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL");
     set_window_type(conn, parent, utility);
     set_window_type(conn, pooled, utility);
-    set_transient_for(conn, parent, pooled);
+    set_transient_for(conn, parent, conn.root());
     auto child = create_window(conn, 0, 0, 120, 80);
     set_window_type(conn, child, dialog);
     set_transient_for(conn, child, parent);

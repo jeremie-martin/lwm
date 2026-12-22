@@ -102,10 +102,9 @@ Cycling fails when no window is eligible.
 | `window swap next` / `window swap prev` | swap the selected workspace tile with its neighbor; in monocle, focus the neighbor instead; no-op if unavailable |
 | `window to-workspace N` | move the active window to workspace `N` of its monitor |
 | `window to-monitor next` / `window to-monitor prev` | move the active window to the adjacent monitor |
-| `scratchpad stash` | move the active window to the generic pool |
+| `scratchpad stash` | dismiss the active window; one without a scratchpad name goes on top of the generic pool |
 | `scratchpad cycle` | cycle the generic pool |
-| `scratchpad toggle NAME` | show, hide, or launch a named scratchpad |
-| `scratchpad cancel-launch NAME` | clear pending launch state without terminating a process |
+| `scratchpad toggle NAME` | summon, dismiss, or launch a named scratchpad |
 | `scratchpad list` | named and generic scratchpad state as JSON |
 
 A restart requested while LWM is already stopping fails with `lwm is stopping`;
@@ -118,19 +117,20 @@ Ratio values must be finite numbers with no trailing characters. `ratio set` rej
 values outside `[min_ratio, 1 - min_ratio]` from the active configuration; `ratio
 adjust` clamps to that range.
 
-For named scratchpads, a definite exec failure is logged and leaves the slot
-retryable. Successful exec does not guarantee a matching window: `scratchpad cancel-launch NAME`
-clears a pending launch so the user can retry. It is a no-op for an empty or already
-claimed slot and rejects unknown names. It does not terminate a process; a late matching
-window can still be claimed. Both named scratchpad commands reject unknown names.
+Toggling a name without a window takes the most recently used open window that matches it,
+and launches its command only when there is none. A definite exec failure is logged and
+can be retried at once. Successful exec does not guarantee a matching window: toggles
+within 5 seconds of a launch keep waiting, so a held key launches once, and later ones
+launch again. A late matching window is still summoned. Unknown names are rejected.
 Declared names must survive command parsing unchanged: no leading/trailing whitespace, line breaks or NUL, and
 the longest name-bearing command must remain shorter than 4096 bytes.
 
-Recall relocates to the focused monitor's current workspace; named clients float at
-their configured size and pooled clients keep their mode and offset. Cycling recalls
-an invisible or remote pool target and focuses an inactive local one; an active local
-target is hidden and rotated to the front before the next is recalled, so a
-one-window pool toggles.
+Summoning relocates a window, with its dialogs, to the focused monitor's current workspace;
+named clients float at their configured size and pooled clients keep their mode and offset.
+It shows over a window that is already fullscreen, until something becomes fullscreen
+later. Dismissing hides a window and its dialogs. Cycling summons an invisible or remote
+pool target and focuses an inactive local one; an active local target is dismissed and
+rotated to the front before the next is summoned, so a one-window pool toggles.
 
 ## JSON results
 
