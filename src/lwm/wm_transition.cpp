@@ -16,7 +16,7 @@ namespace lwm {
 void WindowManager::complete_transition()
 {
     auto owed = std::exchange(owed_, { });
-    if (!owed.configure && !owed.withdrawn && !owed.restack && !owed.republish && state_.revision() == published_revision_)
+    if (!owed.configure && !owed.withdrawn && !owed.restack && published_revision_ == state_.revision())
         return;
 
     // Inputs and domain resolution; State may still change.
@@ -34,25 +34,23 @@ void WindowManager::complete_transition()
         commit_focus();
         // Explicit focus reasserts the focused state even if a client rewrote it.
         if (auto active = state_.active_window())
-            outputs_.at(active).properties.erase(ewmh_.get()->_NET_WM_STATE);
+            outputs_.at(active).properties.erase(conn_.ewmh()->_NET_WM_STATE);
     }
     for (auto const& projected : clients)
         publish_properties(*projected.client, outputs_.at(projected.client->id));
     for (auto const& [id, fixture] : state_.fixtures())
     {
         uint32_t const normal[] = { XCB_ICCCM_WM_STATE_NORMAL, 0 };
-        publish(id, ewmh_.atoms.wm_state, ewmh_.atoms.wm_state, normal);
-        publish(id, ewmh_.atoms.lwm_window_class, ewmh_.get()->UTF8_STRING, 8, fixture_role_str(fixture.role));
+        publish(id, conn_.atoms.wm_state, conn_.atoms.wm_state, normal);
+        publish(id, conn_.atoms.lwm_window_class, conn_.ewmh()->UTF8_STRING, 8, fixture_role_str(fixture.role));
     }
-    // Urgency mirroring can ask for the client list without a revision.
-    publish(conn_.screen()->root, ewmh_.get()->_NET_CLIENT_LIST, XCB_ATOM_WINDOW, state_.registered_windows());
     if (revised)
         publish_root();
     auto restacked = restack(clients, focus_request || owed.restack);
     if (owed.withdrawn)
     {
         uint32_t const withdrawn[] = { XCB_ICCCM_WM_STATE_WITHDRAWN, 0 };
-        publish(owed.withdrawn, ewmh_.atoms.wm_state, ewmh_.atoms.wm_state, withdrawn);
+        publish(owed.withdrawn, conn_.atoms.wm_state, conn_.atoms.wm_state, withdrawn);
         release_window(owed.withdrawn);
     }
     // One round trip after every move collects the crossings it caused and any
@@ -125,17 +123,12 @@ bool WindowManager::write_geometry(xcb_window_t window, Output& output, State::P
     if (output.presentation == presentation)
         return false;
     auto [geometry, border] = presentation;
+    auto [x, y, width, height] = geometry;
     LWM_LOG_TRACE(
-        "Geometry submitted: window={:#x} x={} y={} width={} height={} border={}",
-        window,
-        geometry.x,
-        geometry.y,
-        geometry.width,
-        geometry.height,
-        border
+        "Geometry submitted: window={:#x} x={} y={} width={} height={} border={}", window, x, y, width, height, border
     );
     output.presentation = presentation;
-    xcb_configure_window_value_list_t values{ geometry.x, geometry.y, geometry.width, geometry.height, border };
+    xcb_configure_window_value_list_t values{ x, y, width, height, border };
     constexpr uint16_t mask = XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH
         | XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_BORDER_WIDTH;
     xcb_configure_window_aux(conn_.get(), window, mask, &values);
@@ -216,7 +209,7 @@ bool WindowManager::publish(xcb_window_t window, xcb_atom_t property, xcb_atom_t
 // Per-window properties.
 void WindowManager::publish_properties(Client const& client, Output& output)
 {
-    auto* e = ewmh_.get();
+    auto* e = conn_.ewmh();
     xcb_window_t id = client.id;
     if (auto color = state_.border_color(client); output.border_color != color)
     {
@@ -228,23 +221,23 @@ void WindowManager::publish_properties(Client const& client, Output& output)
     uint32_t const desktop[] = { client.sticky ? STICKY_DESKTOP : state_.desktop_index(client.monitor, client.workspace) };
     publish(id, e->_NET_WM_DESKTOP, XCB_ATOM_CARDINAL, desktop);
     uint32_t const wm_state[] = { client.iconic ? XCB_ICCCM_WM_STATE_ICONIC : XCB_ICCCM_WM_STATE_NORMAL, 0 };
-    publish(id, ewmh_.atoms.wm_state, ewmh_.atoms.wm_state, wm_state);
-    publish(id, e->_NET_WM_ALLOWED_ACTIONS, XCB_ATOM_ATOM, ewmh_.actions(client.tiled()));
-    publish(id, ewmh_.atoms.lwm_window_class, e->UTF8_STRING, 8, client_kind_str(client));
+    publish(id, conn_.atoms.wm_state, conn_.atoms.wm_state, wm_state);
+    publish(id, e->_NET_WM_ALLOWED_ACTIONS, XCB_ATOM_ATOM, conn_.actions(client.tiled()));
+    publish(id, conn_.atoms.lwm_window_class, e->UTF8_STRING, 8, client_kind_str(client));
     if (auto const& monitors = client.fullscreen_monitors)
         publish(id, e->_NET_WM_FULLSCREEN_MONITORS, XCB_ATOM_CARDINAL, *monitors);
     else
         publish(id, e->_NET_WM_FULLSCREEN_MONITORS, XCB_ATOM_CARDINAL, 32, std::nullopt);
     // LWM owns _NET_WM_STATE while it manages a window, as EWMH specifies.
     auto states = published_states(client, id == state_.active_window());
-    publish(id, e->_NET_WM_STATE, XCB_ATOM_ATOM, ewmh_.state_atoms(states));
+    publish(id, e->_NET_WM_STATE, XCB_ATOM_ATOM, conn_.state_atoms(states));
 }
 
 // Mirrors urgency into ICCCM WM_HINTS for panels that read it.
 void WindowManager::publish_urgency(Client const& client, Output& output)
 {
     // Panels use client-list changes to refresh urgency, even when the hint already matches.
-    outputs_[conn_.screen()->root].properties.erase(ewmh_.get()->_NET_CLIENT_LIST);
+    outputs_[conn_.root()].properties.erase(conn_.ewmh()->_NET_CLIENT_LIST);
     bool urgent = client.urgency.active();
     output.urgent = urgent;
     xcb_icccm_wm_hints_t hints{ };
@@ -268,18 +261,18 @@ void WindowManager::commit_focus()
     auto const* client = state_.find(state_.active_window());
     uint32_t time = client && client->supports_take_focus ? server_time() : XCB_CURRENT_TIME;
     // Direct focus first, so the client's answer to WM_TAKE_FOCUS comes after it.
-    xcb_set_input_focus(conn_.get(), XCB_INPUT_FOCUS_POINTER_ROOT, client ? client->id : conn_.screen()->root, time);
+    xcb_set_input_focus(conn_.get(), XCB_INPUT_FOCUS_POINTER_ROOT, client ? client->id : conn_.root(), time);
     if (time != XCB_CURRENT_TIME)
-        send_message(conn_.get(), client->id, ewmh_.get()->WM_PROTOCOLS, XCB_EVENT_MASK_NO_EVENT,
-                     { .data32 = { ewmh_.atoms.wm_take_focus, time } });
+        send_message(conn_.get(), client->id, conn_.ewmh()->WM_PROTOCOLS, XCB_EVENT_MASK_NO_EVENT,
+                     { .data32 = { conn_.atoms.wm_take_focus, time } });
 }
 
 // Root publication
 
 void WindowManager::publish_root()
 {
-    auto* e = ewmh_.get();
-    xcb_window_t root = conn_.screen()->root;
+    auto* e = conn_.ewmh();
+    xcb_window_t root = conn_.root();
 
     // Monitor-major flat desktops. Workareas and viewports are relative to the
     // origin of the combined monitor bounds.
@@ -306,6 +299,7 @@ void WindowManager::publish_root()
     uint32_t const size[] = { desktop.width, desktop.height };
     uint32_t const current[] = { state_.desktop_index(state_.focused_monitor(), focused.current_workspace) };
     uint32_t const active[] = { state_.active_window() };
+    publish(root, e->_NET_CLIENT_LIST, XCB_ATOM_WINDOW, state_.registered_windows());
     publish(root, e->_NET_NUMBER_OF_DESKTOPS, XCB_ATOM_CARDINAL, count);
     publish(root, e->_NET_DESKTOP_NAMES, e->UTF8_STRING, 8, names);
     publish(root, e->_NET_DESKTOP_GEOMETRY, XCB_ATOM_CARDINAL, size);
@@ -316,7 +310,7 @@ void WindowManager::publish_root()
     // Drags change geometry, which the exposed state omits, every motion; the
     // completion that ends a drag publishes its monitor or ratio outcome.
     if (!state_.drag())
-        publish(wm_window_, ewmh_.atoms.lwm_state, e->UTF8_STRING, 8, state_json());
+        publish(wm_window_, conn_.atoms.lwm_state, e->UTF8_STRING, 8, state_json());
 }
 
 // A changed desired order, a forwarded restack, or an explicit focus request
@@ -326,7 +320,7 @@ void WindowManager::publish_root()
 std::optional<uint32_t> WindowManager::restack(std::span<State::Projected const> clients, bool reassert)
 {
     auto order = stacking::compute_order(state_, clients);
-    bool changed = publish(conn_.screen()->root, ewmh_.get()->_NET_CLIENT_LIST_STACKING, XCB_ATOM_WINDOW, order);
+    bool changed = publish(conn_.root(), conn_.ewmh()->_NET_CLIENT_LIST_STACKING, XCB_ATOM_WINDOW, order);
     if ((!changed && !reassert) || order.size() < 2)
         return std::nullopt;
     std::optional<uint32_t> first;
@@ -346,7 +340,7 @@ std::optional<uint32_t> WindowManager::restack(std::span<State::Projected const>
 // ownership. Completion releases the X resources in either case.
 void WindowManager::unmanage(xcb_window_t window, bool restore)
 {
-    if (!state_.find(window) && !state_.find_fixture(window))
+    if (!state_.manages(window))
         return;
     owed_.withdrawn = window;
     if (!restore)
@@ -355,7 +349,7 @@ void WindowManager::unmanage(xcb_window_t window, bool restore)
     if (!presentation || outputs_[window].presentation == presentation)
         return;
     auto tree = reply(xcb_query_tree_reply(conn_.get(), xcb_query_tree(conn_.get(), window), nullptr));
-    if (tree && tree->parent == conn_.screen()->root)
+    if (tree && tree->parent == conn_.root())
         write_geometry(window, outputs_[window], *presentation);
 }
 
@@ -372,7 +366,7 @@ void WindowManager::release_window(xcb_window_t window)
 // of LWM's own write carries that write's sequence, so it does not count.
 void WindowManager::forget_withdrawn(xcb_window_t window)
 {
-    auto* e = ewmh_.get();
+    auto* e = conn_.ewmh();
     auto output = outputs_.extract(window);
     if (!output)
         return;

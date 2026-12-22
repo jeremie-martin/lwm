@@ -26,7 +26,7 @@ restart::Snapshot sample()
     snapshot.monitors[0].current_workspace = 1;
     snapshot.monitors[0].workspaces[0] = {
         { 0x100 }, XCB_NONE, LayoutStrategy::Monocle,
-        { { SplitAddress{ 0 }, 0.25 }, { SplitAddress{ 40 }, 0.75 } }
+        { { 0, 0.25 }, { 40, 0.75 } }
     };
     snapshot.clients = {
         { 0x100,
@@ -90,7 +90,7 @@ TEST_CASE("Restart decoding rejects other formats and malformed records", "[rest
     CHECK_FALSE(restart::decode(restart::encode(invalid_recency)));
     // Out-of-range enumerations and ratios are rejected.
     auto snapshot = sample();
-    snapshot.monitors[0].workspaces[0].split_ratios[SplitAddress{ 1 }] = 1.5;
+    snapshot.monitors[0].workspaces[0].split_ratios[1] = 1.5;
     CHECK_FALSE(restart::decode(restart::encode(snapshot)));
 }
 
@@ -145,7 +145,7 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
     add_floating(source, 4, 1, 2);
     source.relocate(3, 0, 0, State::RelocationGeometry::Preserve, 0).value();
     source.layout(0, LayoutStrategy::Monocle);
-    source.ratio(0, SplitAddress{ 0 }, 0.3);
+    source.ratio(0, 0, 0.3);
     source.switch_workspace(1, 2).value();
     test::focus(source, 1);
     test::focus(source, 4);
@@ -166,7 +166,7 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
     auto const& workspace = target.monitors()[0].workspaces[0];
     CHECK(workspace.windows == source.monitors()[0].workspaces[0].windows);
     CHECK(workspace.layout_strategy == LayoutStrategy::Monocle);
-    CHECK(workspace.split_ratios.at(SplitAddress{ 0 }) == 0.3);
+    CHECK(workspace.split_ratios.at(0) == 0.3);
     CHECK(workspace.preferred_tile == XCB_NONE);
     CHECK(target.monitors()[1].current_workspace == 2);
     CHECK(target.monitors()[1].previous_workspace == 0);
@@ -182,7 +182,7 @@ TEST_CASE("Restart wire schema directly represents domain values", "[restart][co
     auto document = nlohmann::json::parse(R"({
         "focused_monitor": 0, "active": 0, "focus_released": false,
         "monitors": [{"name": "M", "geometry": {"x": 0, "y": 0, "width": 100, "height": 80},
-            "current_workspace": 0, "previous_workspace": 0, "workspaces": [{"layout_strategy": "MasterStack", "split_ratios": [],
+            "current_workspace": 0, "previous_workspace": 0, "workspaces": [{"layout_strategy": "MasterStack", "split_ratios": {},
             "windows": [7], "preferred_tile": 0}]}],
         "heads": ["M"],
         "clients": [{"id": 7, "monitor": 0, "workspace": 0,
@@ -272,9 +272,9 @@ TEST_CASE("Restart rebinding matches live output reconciliation", "[restart][sta
     auto source = test::state(3);
     source.switch_workspace(0, 1).value();
     source.layout(0, LayoutStrategy::Monocle);
-    source.ratio(0, SplitAddress{ 0 }, 0.3);
+    source.ratio(0, 0, 0.3);
     source.switch_workspace(1, 2).value();
-    source.ratio(1, SplitAddress{ 0 }, 0.7);
+    source.ratio(1, 0, 0.7);
     for (xcb_window_t id : { 1, 2, 3 }) add(source, id, { .workspace = 1 });
     add(source, 4, { .monitor = 1, .workspace = 2 });
     add(source, 5, { .monitor = 2, .workspace = 1 });
@@ -335,7 +335,7 @@ TEST_CASE("Restart rebinding matches live output reconciliation", "[restart][sta
     prepare(restored, workspaces);
     // Observation order deliberately differs from saved tile order. Private
     // placement is restored even though these observations carry new indices.
-    std::vector<WindowObservation> observed{ { .id = 99, .type = WindowType::Dock, .strut = { .top = { 40 } } } };
+    std::vector<WindowObservation> observed{ { .id = 99, .properties = { .type = WindowType::Dock }, .strut = { .top = { 40 } } } };
     for (auto it = snapshot->clients.rbegin(); it != snapshot->clients.rend(); ++it)
         observed.push_back(test::observe(source.require(it->id)));
     restored.restore(*snapshot);
@@ -454,14 +454,14 @@ TEST_CASE("Restart lets pending launches claim only windows mapped during the ha
     auto source = test::state();
     test::configure(source, [&](Config& config) { config.scratchpads = { pad }; });
     add(source, 1);
-    source.window_class(1, "term", "term");
+    test::window_class(source, 1, "term", "term");
     source.scratchpad_pending("pad", true);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
     auto restored = test::state();
     test::configure(restored, [&](Config& config) { config.scratchpads = { pad }; });
     // The ordinary window survives; the launched one mapped while no WM ran.
-    WindowObservation launched{ .id = 2, .wm_class = "term", .wm_class_name = "term" };
+    WindowObservation launched{ .id = 2, .properties = { .wm_class = "term", .wm_class_name = "term" } };
     restored.restore(*snapshot);
     restored.adopt({ test::observe(source.require(1)), launched });
     CHECK(restored.named_scratchpad("pad")->claimed_window() == 2);
@@ -515,8 +515,8 @@ TEST_CASE("Admission preserves shared registration ranks independently of scan o
     auto target = test::state();
     // Fixture observations precede client restoration; newcomer 5 arrives first.
     target.restore(*snapshot);
-    target.adopt({ { .id = 5, .type = WindowType::Dock }, { .id = 4, .type = WindowType::Desktop },
-                   { .id = 2, .type = WindowType::Dock }, { .id = 6 }, { .id = 3 } });
+    target.adopt({ { .id = 5, .properties = { .type = WindowType::Dock } }, { .id = 4, .properties = { .type = WindowType::Desktop } },
+                   { .id = 2, .properties = { .type = WindowType::Dock } }, { .id = 6 }, { .id = 3 } });
     CHECK(target.require(3).order == 2);
     CHECK(target.find_fixture(2)->order == 1);
     CHECK(target.find_fixture(4)->order == 3);
@@ -530,9 +530,9 @@ TEST_CASE("Admission preserves shared registration ranks independently of scan o
 TEST_CASE("Scene registration follows observation order across roles and handoff gaps", "[state][restart][registration]")
 {
     auto source = test::state();
-    source.adopt({ { .id = 1 }, { .id = 2, .type = WindowType::Dock },
-                   { .id = 9, .type = WindowType::Tooltip }, { .id = 3 },
-                   { .id = 4, .type = WindowType::Desktop } });
+    source.adopt({ { .id = 1 }, { .id = 2, .properties = { .type = WindowType::Dock } },
+                   { .id = 9, .properties = { .type = WindowType::Tooltip } }, { .id = 3 },
+                   { .id = 4, .properties = { .type = WindowType::Desktop } } });
     CHECK(source.require(1).order == 0);
     CHECK(source.find_fixture(2)->order == 1);
     CHECK(source.require(3).order == 2);
@@ -541,9 +541,9 @@ TEST_CASE("Scene registration follows observation order across roles and handoff
     REQUIRE(snapshot);
     auto target = test::state();
     target.restore(*snapshot);
-    target.adopt({ { .id = 6 }, { .id = 2, .type = WindowType::Dock },
-                   { .id = 5, .type = WindowType::Dock }, { .id = 3 },
-                   { .id = 7 }, { .id = 8, .type = WindowType::Desktop } });
+    target.adopt({ { .id = 6 }, { .id = 2, .properties = { .type = WindowType::Dock } },
+                   { .id = 5, .properties = { .type = WindowType::Dock } }, { .id = 3 },
+                   { .id = 7 }, { .id = 8, .properties = { .type = WindowType::Desktop } } });
     CHECK(target.find_fixture(2)->order == 1);
     CHECK(target.require(3).order == 2);
     CHECK(target.require(6).order == 4); // Vanished identities still reserve their saved ranks.
@@ -681,7 +681,7 @@ TEST_CASE("Graph restoration separates saved intent from live observations and n
         rule.match.title_regex.emplace("apply private preference");
         config.rules.push_back(std::move(rule));
     });
-    source.title(2, "apply private preference");
+    test::title(source, 2, "apply private preference");
     source.skip_pager(2, false);
     auto snapshot = source.snapshot();
 
@@ -690,10 +690,10 @@ TEST_CASE("Graph restoration separates saved intent from live observations and n
     first.id = 1;
     first.states.set(WindowState::Fullscreen);
     saved.id = 2;
-    saved.name = "new title";
-    saved.transient_for = 1;
-    saved.accepts_input = false;
-    saved.supports_take_focus = true;
+    saved.properties.name = "new title";
+    saved.properties.transient_for = 1;
+    saved.properties.accepts_input = false;
+    saved.properties.supports_take_focus = true;
     saved.states.set(WindowState::Fullscreen);
     saved.states.set(WindowState::MaximizedHorz);
     newcomer.id = 4;
@@ -776,7 +776,7 @@ TEST_CASE("Valid ownership survives changed observations and filters vanished cl
     source.pool_scratchpad(2);
     source.pool_scratchpad(3);
     test::iconic(source, 2, true);
-    source.window_type(4, WindowType::Dialog);
+    test::window_type(source, 4, WindowType::Dialog);
     auto graph = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(graph);
     auto target = test::state();
@@ -786,7 +786,7 @@ TEST_CASE("Valid ownership survives changed observations and filters vanished cl
     {
         observed.push_back({
             .id = static_cast<xcb_window_t>(id),
-            .type = id == 4 ? WindowType::Normal : WindowType::Utility,
+            .properties = { .type = id == 4 ? WindowType::Normal : WindowType::Utility },
             .geometry = Geometry{ 1, 2, 30, 40 },
         });
     }
@@ -803,11 +803,11 @@ TEST_CASE("Valid ownership survives changed observations and filters vanished cl
     CHECK_FALSE(invariants::validate(target));
     // Restoration preserves saved representation. A subsequent metadata update
     // still follows defaults for an ordinary client, while claims retain mode.
-    target.window_type(4, WindowType::Utility);
-    target.window_type(4, WindowType::Normal);
+    test::window_type(target, 4, WindowType::Utility);
+    test::window_type(target, 4, WindowType::Normal);
     CHECK(target.require(4).tiled());
-    target.window_type(1, WindowType::Dialog);
-    target.window_type(3, WindowType::Dialog);
+    test::window_type(target, 1, WindowType::Dialog);
+    test::window_type(target, 3, WindowType::Dialog);
     CHECK(target.require(1).tiled());
     CHECK(target.require(3).tiled());
     CHECK_FALSE(invariants::validate(target));
@@ -880,7 +880,7 @@ TEST_CASE("Restart preserves released focus and pending close requests", "[resta
     REQUIRE(snapshot);
     auto target = test::state();
     target.restore(*snapshot);
-    target.adopt({ test::observe(source.require(1)), { .id = 2, .type = WindowType::Dock } });
+    target.adopt({ test::observe(source.require(1)), { .id = 2, .properties = { .type = WindowType::Dock } } });
     target.settle();
     CHECK(target.active_window() == XCB_NONE);
     CHECK(target.close(1, true));
@@ -967,15 +967,15 @@ TEST_CASE("Restart rejects hidden clients without addressable ownership", "[rest
 TEST_CASE("Restart reconciles stored ratios with the successor configuration", "[restart][state][layout]")
 {
     auto source = test::state();
-    source.ratio(0, SplitAddress{ 0 }, 0.2);
+    source.ratio(0, 0, 0.2);
     source.switch_workspace(0, 1).value();
-    source.ratio(0, SplitAddress{ 0 }, 0.8);
+    source.ratio(0, 0, 0.8);
     auto saved = source.snapshot();
     auto target = test::state();
     test::configure(target, [](Config& config) { config.layout.min_ratio = 0.4; });
     target.restore(saved);
     target.adopt({});
-    CHECK(target.monitors()[0].workspaces[0].split_ratios.at(SplitAddress{ 0 }) == 0.4);
-    CHECK(target.monitors()[0].workspaces[1].split_ratios.at(SplitAddress{ 0 }) == 0.6);
+    CHECK(target.monitors()[0].workspaces[0].split_ratios.at(0) == 0.4);
+    CHECK(target.monitors()[0].workspaces[1].split_ratios.at(0) == 0.6);
     CHECK_FALSE(invariants::validate(target));
 }

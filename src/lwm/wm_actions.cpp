@@ -29,7 +29,7 @@ Result WindowManager::execute(Action const& action, std::string_view source, xcb
             xcb_warp_pointer(
                 conn_.get(),
                 XCB_NONE,
-                conn_.screen()->root,
+                conn_.root(),
                 0,
                 0,
                 0,

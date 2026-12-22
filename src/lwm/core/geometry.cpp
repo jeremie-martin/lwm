@@ -33,6 +33,13 @@ std::vector<xcb_window_t> State::View::tiles()
     );
 }
 
+Arrangement State::arrange(size_t count, Monitor const& monitor, Workspace const& workspace) const
+{
+    return lwm::arrange(
+        count, working_area(monitor), workspace, config_.appearance.padding, config_.layout.default_ratio
+    );
+}
+
 std::vector<State::Projected> State::project() const
 {
     std::vector<Projected> result;
@@ -42,7 +49,7 @@ std::vector<State::Projected> State::project() const
     {
         auto const& monitor = monitors_[m];
         auto windows = views.emplace_back(view(m)).tiles();
-        auto slots = layout().arrange(windows.size(), working_area(monitor), monitor.current());
+        auto slots = arrange(windows.size(), monitor, monitor.current()).slots;
         for (size_t i = 0; i < windows.size(); ++i)
         {
             auto const& client = require(windows[i]);
@@ -109,7 +116,7 @@ Geometry State::normal_geometry(Client const& client) const
           );
     auto position = std::ranges::find(windows, client.id);
     assert(position != windows.end());
-    auto slots = layout().arrange(windows.size(), working_area(monitor), monitor.workspaces[workspace]);
+    auto slots = arrange(windows.size(), monitor, monitor.workspaces[workspace]).slots;
     return slots[static_cast<size_t>(position - windows.begin())];
 }
 

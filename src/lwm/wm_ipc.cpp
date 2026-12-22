@@ -68,53 +68,38 @@ template <typename T> std::string json(T const& value)
     return rfl::json::write(value, YYJSON_WRITE_ALLOW_INVALID_UNICODE | YYJSON_WRITE_ESCAPE_UNICODE);
 }
 
-WorkspaceList workspace_list(State const& state)
+StateView view(State const& state)
 {
-    WorkspaceList list{ state.focused_monitor(), { } };
-    auto const& monitors = state.monitors();
-    for (size_t m = 0; m < monitors.size(); ++m)
+    StateView view{ { state.focused_monitor(), { } }, { state.active_window(), { } }, { { }, state.scratchpad_pool() } };
+    for (auto const& [m, monitor] : state.monitors() | std::views::enumerate)
     {
-        auto const& monitor = monitors[m];
-        auto& view = list.monitors.emplace_back(MonitorView{ m, monitor.name, monitor.current_workspace, { } });
-        for (size_t w = 0; w < monitor.workspaces.size(); ++w)
-        {
-            auto const& workspace = monitor.workspaces[w];
-            view.workspaces.push_back({ w,
-                                        state.config().workspaces[w],
-                                        w == monitor.current_workspace,
-                                        layout_strategy_str(workspace.layout_strategy),
-                                        workspace.ratio({ 0 }, state.config().layout.default_ratio) });
-        }
+        std::vector<WorkspaceView> workspaces;
+        for (auto const& [w, workspace] : monitor.workspaces | std::views::enumerate)
+            workspaces.push_back({ static_cast<size_t>(w),
+                                   state.config().workspaces[w],
+                                   std::cmp_equal(w, monitor.current_workspace),
+                                   layout_strategy_str(workspace.layout_strategy),
+                                   workspace.ratio(0, state.config().layout.default_ratio) });
+        view.workspaces.monitors.push_back(
+            { static_cast<size_t>(m), monitor.name, monitor.current_workspace, std::move(workspaces) }
+        );
     }
-    return list;
-}
-
-WindowList window_list(State const& state)
-{
-    WindowList list{ state.active_window(), { } };
-    list.windows.reserve(state.clients().size());
     for (auto const* c : state.clients_by_order())
-        list.windows.push_back({ c->id,
-                                 c->monitor,
-                                 c->workspace,
-                                 client_kind_str(*c),
-                                 c->wm_class,
-                                 c->wm_class_name,
-                                 c->name,
-                                 c->id == state.active_window(),
-                                 c->fullscreen(),
-                                 c->urgency.active(),
-                                 c->sticky,
-                                 c->iconic });
-    return list;
-}
-
-ScratchpadList scratchpad_list(State const& state)
-{
-    ScratchpadList list{ { }, state.scratchpad_pool() };
+        view.windows.windows.push_back({ c->id,
+                                         c->monitor,
+                                         c->workspace,
+                                         client_kind_str(*c),
+                                         c->wm_class,
+                                         c->wm_class_name,
+                                         c->name,
+                                         c->id == state.active_window(),
+                                         c->fullscreen(),
+                                         c->urgency.active(),
+                                         c->sticky,
+                                         c->iconic });
     for (auto const& slot : state.named_scratchpads())
-        list.named.push_back({ slot.name, slot.claimed_window(), slot.pending_launch() });
-    return list;
+        view.scratchpads.named.push_back({ slot.name, slot.claimed_window(), slot.pending_launch() });
+    return view;
 }
 
 } // namespace
@@ -125,10 +110,10 @@ ScratchpadList scratchpad_list(State const& state)
 void WindowManager::handle_command(xcb_window_t requester)
 {
     auto* c = conn_.get();
-    auto utf8 = ewmh_.get()->UTF8_STRING;
+    auto utf8 = conn_.ewmh()->UTF8_STRING;
     auto request = xproperty::receive(
         c,
-        xcb_get_property(c, 1, requester, ewmh_.atoms.lwm_command, utf8, 0, command::max_request_bytes / 4)
+        xcb_get_property(c, 1, requester, conn_.atoms.lwm_command, utf8, 0, command::max_request_bytes / 4)
     );
     if (!request || request->type == XCB_NONE)
         return; // Not a request: the property is missing or the window is gone.
@@ -145,11 +130,11 @@ void WindowManager::handle_command(xcb_window_t requester)
                 case command::Query::Version:
                     return LWM_VERSION;
                 case command::Query::WorkspaceList:
-                    return json(workspace_list(state_));
+                    return json(view(state_).workspaces);
                 case command::Query::WindowList:
-                    return json(window_list(state_));
+                    return json(view(state_).windows);
                 case command::Query::ScratchpadList:
-                    return json(scratchpad_list(state_));
+                    return json(view(state_).scratchpads);
                 case command::Query::State:
                     return state_json();
             }
@@ -158,14 +143,14 @@ void WindowManager::handle_command(xcb_window_t requester)
     );
     complete_transition();
     auto reply = !response ? "error " + response.error() : response->empty() ? "ok" : "ok " + *response;
-    if (!write_property(requester, ewmh_.atoms.lwm_reply, utf8, 8, reply))
-        write_property(requester, ewmh_.atoms.lwm_reply, utf8, 8, "error response too large");
+    if (!write_property(requester, conn_.atoms.lwm_reply, utf8, 8, reply))
+        write_property(requester, conn_.atoms.lwm_reply, utf8, 8, "error response too large");
 }
 
 // The exposed state, also published as _LWM_STATE for watchers.
 std::string WindowManager::state_json() const
 {
-    return json(StateView{ workspace_list(state_), window_list(state_), scratchpad_list(state_) });
+    return json(view(state_));
 }
 
 } // namespace lwm

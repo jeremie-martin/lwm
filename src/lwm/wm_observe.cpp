@@ -1,5 +1,5 @@
 // X reads are pipelined across each batch. Property observation always starts
-// with subscription; single-property updates reuse the same decoders.
+// with subscription; admission and single-property updates share one decoder.
 
 #include "lwm/core/xproperty.hpp"
 #include "wm.hpp"
@@ -10,113 +10,121 @@ namespace lwm {
 
 namespace {
 
-using xproperty::request;
-using xproperty::scalar;
-
-// Titles are display metadata: a bounded prefix of either encoding.
-std::optional<std::string> text(xcb_connection_t* conn, xcb_get_property_cookie_t cookie, xcb_atom_t type)
-{
-    auto value = xproperty::string(xproperty::receive(conn, cookie), type);
-    return value && !value->empty() ? value : std::nullopt;
-}
-
-constexpr uint32_t kTitleLimit = 1024;
 constexpr char const* kUntitled = "Unnamed";
 
-// Instance and class are NUL-separated within the value; a malformed value never
-// reads past it, which libxcb-icccm's decoder does for empty or unterminated ones.
-std::pair<std::string, std::string> wm_class(xcb_connection_t* conn, xcb_get_property_cookie_t cookie)
+// Stores one property's value, or its default when the value is missing or malformed.
+void decode(Connection const& conn, xcb_atom_t property, xproperty::Reply const& reply, WindowObservation& window)
 {
-    auto bytes = text(conn, cookie, XCB_ATOM_STRING).value_or("");
-    std::string_view value(bytes);
-    auto instance = value.substr(0, value.find('\0'));
-    auto name = value.substr(std::min(value.size(), instance.size() + 1));
-    return { std::string(instance), std::string(name.substr(0, name.find('\0'))) };
-}
-
-xcb_window_t window_value(xcb_connection_t* conn, xcb_get_property_cookie_t cookie)
-{
-    return scalar(conn, cookie, XCB_ATOM_WINDOW).value_or(XCB_NONE);
-}
-
-struct Hints
-{
-    bool accepts_input = true; // Missing hints mean input is accepted
-    bool urgent = false;
-};
-
-Hints hints(xcb_connection_t* conn, xcb_get_property_cookie_t cookie)
-{
-    xcb_icccm_wm_hints_t reply{ };
-    if (!xcb_icccm_get_wm_hints_reply(conn, cookie, &reply, nullptr))
-        return { };
-    return { !(reply.flags & XCB_ICCCM_WM_HINT_INPUT) || reply.input, xcb_icccm_wm_hints_get_urgency(&reply) != 0 };
-}
-
-// Nonpositive sizes keep the current extent; oversized ones saturate. Hints count
-// only when the property holds flags, position and size; libxcb-icccm would leave
-// the fields of a truncated property unset.
-SizeHints size_hints(xcb_connection_t* conn, xcb_get_property_cookie_t cookie)
-{
-    SizeHints result;
-    auto reply = xproperty::receive(conn, cookie);
-    auto words = xproperty::words(reply, XCB_ATOM_WM_SIZE_HINTS);
-    if (words.size() < 5)
-        return result;
-    auto field = [&](size_t index) { return static_cast<int32_t>(words[index]); };
-    std::pair position{ geometry_coordinate(field(1)), geometry_coordinate(field(2)) };
-    if (words[0] & XCB_ICCCM_SIZE_HINT_US_POSITION)
-        result.user_position = position;
-    if (words[0] & XCB_ICCCM_SIZE_HINT_P_POSITION)
-        result.program_position = position;
-    if (words[0] & (XCB_ICCCM_SIZE_HINT_US_SIZE | XCB_ICCCM_SIZE_HINT_P_SIZE))
+    auto const& e = *conn.ewmh();
+    auto& to = window.properties;
+    auto text = [&](xcb_atom_t type) { return xproperty::string(reply, type).value_or(""); };
+    auto words = [&](xcb_atom_t type) { return xproperty::words(reply, type); };
+    // Titles are display metadata: a bounded prefix of either encoding. An absent
+    // or empty one leaves the name to the other property.
+    if (property == e._NET_WM_NAME || property == XCB_ATOM_WM_NAME)
     {
-        if (field(3) > 0)
-            result.width = geometry_extent(field(3));
-        if (field(4) > 0)
-            result.height = geometry_extent(field(4));
+        if (auto name = text(property == XCB_ATOM_WM_NAME ? XCB_ATOM_STRING : e.UTF8_STRING); !name.empty())
+            to.name = name.substr(0, 4096);
     }
-    return result;
+    // Instance and class are NUL-separated within the value; a malformed value never
+    // reads past it, which libxcb-icccm's decoder does for empty or unterminated ones.
+    else if (property == XCB_ATOM_WM_CLASS)
+    {
+        auto bytes = text(XCB_ATOM_STRING);
+        auto end = std::min(bytes.find('\0'), bytes.size());
+        to.wm_class_name = bytes.substr(0, end);
+        to.wm_class = bytes.substr(std::min(end + 1, bytes.size()));
+        to.wm_class.resize(std::min(to.wm_class.find('\0'), to.wm_class.size()));
+    }
+    else if (property == e._NET_WM_WINDOW_TYPE)
+        to.type = conn.window_type(words(XCB_ATOM_ATOM));
+    else if (property == XCB_ATOM_WM_TRANSIENT_FOR)
+        to.transient_for = xproperty::scalar(reply, XCB_ATOM_WINDOW).value_or(XCB_NONE);
+    else if (property == e.WM_PROTOCOLS)
+        to.supports_take_focus = std::ranges::contains(words(XCB_ATOM_ATOM), conn.atoms.wm_take_focus);
+    else if (property == XCB_ATOM_WM_HINTS)
+    {
+        // Obsolete clients omit the ninth field, window_group.
+        auto hints = words(XCB_ATOM_WM_HINTS);
+        uint32_t flags = hints.size() < 8 ? 0 : hints[0];
+        to.accepts_input = !(flags & XCB_ICCCM_WM_HINT_INPUT) || hints[1];
+        window.urgent = flags & XCB_ICCCM_WM_HINT_X_URGENCY;
+    }
+    // Nonpositive sizes keep the current extent; oversized ones saturate. Hints count
+    // only when the property holds flags, position and size.
+    else if (property == XCB_ATOM_WM_NORMAL_HINTS)
+    {
+        auto hints = words(XCB_ATOM_WM_SIZE_HINTS);
+        if (hints.size() < 5)
+            return;
+        auto field = [&](size_t index) { return static_cast<int32_t>(hints[index]); };
+        std::pair position{ geometry_coordinate(field(1)), geometry_coordinate(field(2)) };
+        if (hints[0] & XCB_ICCCM_SIZE_HINT_US_POSITION)
+            window.size_hints.user_position = position;
+        if (hints[0] & XCB_ICCCM_SIZE_HINT_P_POSITION)
+            window.size_hints.program_position = position;
+        bool sized = hints[0] & (XCB_ICCCM_SIZE_HINT_US_SIZE | XCB_ICCCM_SIZE_HINT_P_SIZE);
+        if (sized && field(3) > 0)
+            window.size_hints.width = geometry_extent(field(3));
+        if (sized && field(4) > 0)
+            window.size_hints.height = geometry_extent(field(4));
+    }
+    else if (property == e._NET_WM_DESKTOP)
+        window.desktop = xproperty::scalar(reply, XCB_ATOM_CARDINAL);
+    else if (property == e._NET_WM_STATE)
+        window.states = conn.states(words(XCB_ATOM_ATOM));
+    else if (property == e._NET_WM_FULLSCREEN_MONITORS)
+    {
+        if (auto heads = words(XCB_ATOM_CARDINAL); heads.size() == 4)
+            std::ranges::copy(heads, window.fullscreen_monitors.emplace().begin());
+    }
+    // Read after the legacy property, which a complete partial strut replaces.
+    else if (property == e._NET_WM_STRUT)
+    {
+        if (auto s = words(XCB_ATOM_CARDINAL); s.size() == 4)
+            window.strut = { { s[0] }, { s[1] }, { s[2] }, { s[3] } };
+    }
+    else if (property == e._NET_WM_STRUT_PARTIAL)
+        if (auto s = words(XCB_ATOM_CARDINAL); s.size() == 12)
+            window.strut = {
+                { s[0],  s[4],  s[5] },
+                { s[1],  s[6],  s[7] },
+                { s[2],  s[8],  s[9] },
+                { s[3], s[10], s[11] }
+            };
 }
 
-xcb_get_property_cookie_t request_atoms(xcb_connection_t* conn, xcb_window_t window, xcb_atom_t property)
+// Property requests for a batch of windows, decoded in request order.
+class PropertyReads
 {
-    return request(conn, window, property, XCB_ATOM_ATOM, UINT32_MAX);
-}
+public:
+    explicit PropertyReads(Connection const& conn)
+        : conn_(conn)
+    { }
 
-bool supports(xcb_connection_t* conn, xcb_get_property_cookie_t cookie, xcb_atom_t protocol)
-{
-    return std::ranges::contains(xproperty::words(xproperty::receive(conn, cookie), XCB_ATOM_ATOM), protocol);
-}
+    // Decoders check the type; no property LWM understands needs more than 8 KiB.
+    void request(WindowObservation& window, std::initializer_list<xcb_atom_t> properties)
+    {
+        for (auto property : properties)
+            pending_.push_back({ window, property, xproperty::request(conn_.get(), window.id, property) });
+    }
+    void receive()
+    {
+        for (auto const& [window, property, cookie] : pending_)
+            decode(conn_, property, xproperty::receive(conn_.get(), cookie), window);
+        pending_.clear();
+    }
 
-struct StrutCookies
-{
-    xcb_get_property_cookie_t partial, legacy;
+private:
+    struct Read
+    {
+        WindowObservation& window;
+        xcb_atom_t property;
+        xcb_get_property_cookie_t cookie;
+    };
+    Connection const& conn_;
+    std::vector<Read> pending_;
 };
-
-StrutCookies request_strut(xcb_connection_t* conn, xcb_ewmh_connection_t* ewmh, xcb_window_t window)
-{
-    return { request(conn, window, ewmh->_NET_WM_STRUT_PARTIAL, XCB_ATOM_CARDINAL, 12),
-             request(conn, window, ewmh->_NET_WM_STRUT, XCB_ATOM_CARDINAL, 4) };
-}
-
-DockStrut strut(xcb_connection_t* conn, StrutCookies cookies)
-{
-    auto partial_reply = xproperty::receive(conn, cookies.partial);
-    auto legacy_reply = xproperty::receive(conn, cookies.legacy);
-    auto partial = xproperty::words(partial_reply, XCB_ATOM_CARDINAL);
-    if (partial.size() == 12)
-        return {
-            { partial[0], partial[4], partial[5] },
-            { partial[1], partial[6], partial[7] },
-            { partial[2], partial[8], partial[9] },
-            { partial[3], partial[10], partial[11] },
-        };
-    auto legacy = xproperty::words(legacy_reply, XCB_ATOM_CARDINAL);
-    if (legacy.size() == 4)
-        return { { legacy[0] }, { legacy[1] }, { legacy[2] }, { legacy[3] } };
-    return { };
-}
 
 std::optional<Geometry> geometry(xcb_connection_t* conn, xcb_get_geometry_cookie_t cookie)
 {
@@ -126,27 +134,33 @@ std::optional<Geometry> geometry(xcb_connection_t* conn, xcb_get_geometry_cookie
 
 // A transient's unmanaged parent anchors it only while viewable: a toolkit's unmapped
 // leader or owner window has no meaningful rectangle, and the root names a group.
-struct ParentCookies
+class ParentRead
 {
-    xcb_get_window_attributes_cookie_t attributes;
-    xcb_get_geometry_cookie_t geometry;
+public:
+    ParentRead(Connection const& conn, xcb_window_t parent)
+        : conn_(conn.get())
+        , valid_(parent != XCB_NONE && parent != conn.root())
+    {
+        if (!valid_)
+            return;
+        attributes_ = xcb_get_window_attributes(conn_, parent);
+        geometry_ = xcb_get_geometry(conn_, parent);
+    }
+    std::optional<Geometry> receive() const
+    {
+        if (!valid_)
+            return std::nullopt;
+        auto attributes = reply(xcb_get_window_attributes_reply(conn_, attributes_, nullptr));
+        auto frame = geometry(conn_, geometry_);
+        return attributes && attributes->map_state == XCB_MAP_STATE_VIEWABLE ? frame : std::nullopt;
+    }
+
+private:
+    xcb_connection_t* conn_;
+    bool valid_;
+    xcb_get_window_attributes_cookie_t attributes_{ };
+    xcb_get_geometry_cookie_t geometry_{ };
 };
-
-std::optional<ParentCookies> request_parent(xcb_connection_t* c, xcb_window_t root, xcb_window_t parent)
-{
-    if (!parent || parent == root)
-        return std::nullopt;
-    return ParentCookies{ xcb_get_window_attributes(c, parent), xcb_get_geometry(c, parent) };
-}
-
-std::optional<Geometry> parent_anchor(xcb_connection_t* conn, std::optional<ParentCookies> cookies)
-{
-    if (!cookies)
-        return std::nullopt;
-    auto attributes = lwm::reply(xcb_get_window_attributes_reply(conn, cookies->attributes, nullptr));
-    auto frame = geometry(conn, cookies->geometry);
-    return attributes && attributes->map_state == XCB_MAP_STATE_VIEWABLE ? frame : std::nullopt;
-}
 
 } // namespace
 
@@ -155,154 +169,134 @@ std::optional<Geometry> parent_anchor(xcb_connection_t* conn, std::optional<Pare
 std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t const> windows, bool adopting)
 {
     auto* c = conn_.get();
-    auto* e = ewmh_.get();
-    // Allocate observations once. Later stages borrow them in place and
-    // retain only the requests needed by each role.
+    auto const& e = *conn_.ewmh();
+    // Later stages borrow the observations in place, so they never reallocate.
     std::vector<WindowObservation> observed;
     observed.reserve(windows.size());
-    struct Identity
-    {
-        xcb_get_property_cookie_t type, transient;
-    };
-    std::vector<Identity> identities;
-    identities.reserve(windows.size());
     std::vector<xcb_get_window_attributes_cookie_t> attributes;
-    attributes.reserve(windows.size());
     for (auto id : windows) attributes.push_back(xcb_get_window_attributes(c, id));
-
+    PropertyReads reads(conn_);
     for (auto [id, cookie] : std::views::zip(windows, attributes))
     {
         auto attr = reply(xcb_get_window_attributes_reply(c, cookie, nullptr));
         if (!attr || attr->override_redirect || (adopting && attr->map_state != XCB_MAP_STATE_VIEWABLE))
             continue;
-        auto& w = observed.emplace_back();
-        w.id = id;
-        w.mapped = attr->map_state != XCB_MAP_STATE_UNMAPPED;
+        auto& window = observed.emplace_back();
+        window.id = id;
+        window.properties.name = kUntitled;
+        window.mapped = attr->map_state != XCB_MAP_STATE_UNMAPPED;
         uint32_t mask = attr->your_event_mask | kObservedWindowEventMask;
         xcb_change_window_attributes(c, id, XCB_CW_EVENT_MASK, &mask);
-        identities.push_back(
-            { request_atoms(c, id, e->_NET_WM_WINDOW_TYPE),
-              request(c, id, XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 1) }
-        );
+        reads.request(window, { e._NET_WM_WINDOW_TYPE, XCB_ATOM_WM_TRANSIENT_FOR });
     }
+    reads.receive();
 
-    struct Properties
+    struct Frames
     {
         WindowObservation& window;
-        std::optional<ParentCookies> parent;
-        xcb_connection_t* c;
-        xcb_ewmh_connection_t* e;
-        xcb_get_geometry_cookie_t geometry = xcb_get_geometry(c, window.id);
-        xcb_get_property_cookie_t net_name = request(c, window.id, e->_NET_WM_NAME, e->UTF8_STRING, kTitleLimit);
-        xcb_get_property_cookie_t legacy_name = request(c, window.id, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, kTitleLimit);
-        xcb_get_property_cookie_t wm_class = xcb_icccm_get_wm_class(c, window.id);
-        xcb_get_property_cookie_t desktop = request(c, window.id, e->_NET_WM_DESKTOP, XCB_ATOM_CARDINAL, 1);
-        xcb_get_property_cookie_t state = request_atoms(c, window.id, e->_NET_WM_STATE);
-        xcb_get_property_cookie_t hints = xcb_icccm_get_wm_hints(c, window.id);
-        xcb_get_property_cookie_t normal_hints = xcb_icccm_get_wm_normal_hints(c, window.id);
-        xcb_get_property_cookie_t protocols = request_atoms(c, window.id, e->WM_PROTOCOLS);
-        xcb_get_property_cookie_t fullscreen_monitors =
-            request(c, window.id, e->_NET_WM_FULLSCREEN_MONITORS, XCB_ATOM_CARDINAL, 4);
+        xcb_get_geometry_cookie_t own;
+        ParentRead parent;
     };
-    std::vector<Properties> clients;
-    clients.reserve(observed.size());
-    std::vector<std::pair<WindowObservation*, StrutCookies>> docks;
-    for (auto&& [w, identity] : std::views::zip(observed, identities))
+    std::vector<Frames> frames;
+    for (auto& window : observed)
     {
-        w.type = ewmh_.window_type(xproperty::words(xproperty::receive(c, identity.type), XCB_ATOM_ATOM));
-        w.transient_for = window_value(c, identity.transient);
-        auto role = state_.role(w);
+        auto role = state_.role(window);
         if (role == WindowRole::Dock)
-            docks.emplace_back(&w, request_strut(c, e, w.id));
-        if (role == WindowRole::Client)
-            clients.emplace_back(w, request_parent(c, conn_.screen()->root, w.transient_for), c, e);
+            reads.request(window, { e._NET_WM_STRUT, e._NET_WM_STRUT_PARTIAL });
+        if (role != WindowRole::Client)
+            continue;
+        frames.push_back(
+            {
+                window,
+                xcb_get_geometry(c, window.id),
+                { conn_, window.properties.transient_for }
+        }
+        );
+        reads.request(
+            window,
+            { XCB_ATOM_WM_NAME,
+              e._NET_WM_NAME,
+              XCB_ATOM_WM_CLASS,
+              e._NET_WM_DESKTOP,
+              e._NET_WM_STATE,
+              XCB_ATOM_WM_HINTS,
+              XCB_ATOM_WM_NORMAL_HINTS,
+              e.WM_PROTOCOLS,
+              e._NET_WM_FULLSCREEN_MONITORS }
+        );
     }
-    for (auto const& [dock, cookies] : docks) dock->strut = strut(c, cookies);
-    for (auto const& cookie : clients)
+    reads.receive();
+    for (auto const& [window, own, parent] : frames)
     {
-        auto& w = cookie.window;
-        w.geometry = geometry(c, cookie.geometry);
-        auto net = text(c, cookie.net_name, e->UTF8_STRING);
-        auto legacy = text(c, cookie.legacy_name, XCB_ATOM_STRING);
-        w.name = net ? std::move(*net) : std::move(legacy).value_or(kUntitled);
-        std::tie(w.wm_class_name, w.wm_class) = wm_class(c, cookie.wm_class);
-        w.desktop = scalar(c, cookie.desktop, XCB_ATOM_CARDINAL);
-        w.states = ewmh_.states(xproperty::words(xproperty::receive(c, cookie.state), XCB_ATOM_ATOM));
-        auto observed_hints = hints(c, cookie.hints);
-        w.accepts_input = observed_hints.accepts_input;
-        w.urgent = observed_hints.urgent;
-        w.size_hints = size_hints(c, cookie.normal_hints);
-        w.supports_take_focus = supports(c, cookie.protocols, ewmh_.atoms.wm_take_focus);
-        auto monitors_reply = xproperty::receive(c, cookie.fullscreen_monitors);
-        if (auto monitors = xproperty::words(monitors_reply, XCB_ATOM_CARDINAL); monitors.size() == 4)
-            w.fullscreen_monitors = FullscreenMonitors{ monitors[0], monitors[1], monitors[2], monitors[3] };
-        w.parent_geometry = parent_anchor(c, cookie.parent);
+        window.geometry = geometry(c, own);
+        window.parent_geometry = parent.receive();
     }
     return observed;
 }
 
-// Property updates read only the changed property, with the admission decoders.
+// Property updates read only the changed property.
 void WindowManager::handle_property_notify(xcb_property_notify_event_t const& event)
 {
-    auto* c = conn_.get();
-    auto* e = ewmh_.get();
-    xcb_window_t window = event.window;
+    auto const& e = *conn_.ewmh();
     xcb_atom_t atom = event.atom;
-    if (state_.find_fixture(window))
+    WindowObservation window{ .id = event.window };
+    auto read = [&](std::initializer_list<xcb_atom_t> properties)
     {
-        if (atom == e->_NET_WM_STRUT || atom == e->_NET_WM_STRUT_PARTIAL)
-            state_.reserve(window, strut(c, request_strut(c, e, window)));
-        return;
+        PropertyReads reads(conn_);
+        reads.request(window, properties);
+        reads.receive();
+    };
+    if (state_.find_fixture(window.id))
+    {
+        if (atom != e._NET_WM_STRUT && atom != e._NET_WM_STRUT_PARTIAL)
+            return;
+        read({ e._NET_WM_STRUT, e._NET_WM_STRUT_PARTIAL });
+        return state_.reserve(window.id, window.strut);
     }
-    auto const* client = state_.find(window);
+    auto const* client = state_.find(window.id);
     if (!client)
         return;
-    if (atom == e->_NET_WM_NAME || atom == XCB_ATOM_WM_NAME)
+    window.properties = *client;
+    if (atom == e._NET_WM_NAME || atom == XCB_ATOM_WM_NAME)
     {
         // Title updates are frequent; the legacy name is read only when needed.
-        auto net = text(c, request(c, window, e->_NET_WM_NAME, e->UTF8_STRING, kTitleLimit), e->UTF8_STRING);
-        if (!net)
-            net = text(c, request(c, window, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, kTitleLimit), XCB_ATOM_STRING);
-        state_.title(window, std::move(net).value_or(kUntitled));
+        window.properties.name = kUntitled;
+        read({ e._NET_WM_NAME });
+        if (window.properties.name == kUntitled)
+            read({ XCB_ATOM_WM_NAME });
     }
-    else if (atom == XCB_ATOM_WM_CLASS)
-    {
-        auto [instance, name] = wm_class(c, xcb_icccm_get_wm_class(c, window));
-        state_.window_class(window, std::move(instance), std::move(name));
-    }
-    else if (atom == e->_NET_WM_WINDOW_TYPE)
-    {
-        auto type = xproperty::receive(c, request_atoms(c, window, atom));
-        state_.window_type(window, ewmh_.window_type(xproperty::words(type, XCB_ATOM_ATOM)));
-    }
-    else if (atom == XCB_ATOM_WM_TRANSIENT_FOR)
-        state_.transient(window, window_value(c, request(c, window, XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 1)));
-    else if (atom == XCB_ATOM_WM_NORMAL_HINTS)
-    {
-        auto hints = xcb_icccm_get_wm_normal_hints(c, window);
-        auto parent = request_parent(c, conn_.screen()->root, client->transient_for);
-        state_.size_hints(window, size_hints(c, hints), parent_anchor(c, parent));
-    }
-    else if (atom == XCB_ATOM_WM_HINTS)
-    {
-        auto observed = hints(c, xcb_icccm_get_wm_hints(c, window));
-        state_.focus_hints(window, observed.accepts_input, client->supports_take_focus);
-        // WM_HINTS is shared with the application. Recording what it now holds
-        // lets publication reassert the urgency State keeps.
-        state_.hint_urgency(window, observed.urgent);
-        if (auto& output = outputs_[window]; output.urgent != observed.urgent)
-        {
-            output.urgent = observed.urgent;
-            owed_.republish = true;
-        }
-    }
-    else if (atom == e->WM_PROTOCOLS)
-        state_.focus_hints(window, client->accepts_input, supports_protocol(window, ewmh_.atoms.wm_take_focus));
+    else if (
+        std::ranges::contains(
+            std::array<xcb_atom_t, 6>{ XCB_ATOM_WM_CLASS,
+                                       e._NET_WM_WINDOW_TYPE,
+                                       XCB_ATOM_WM_TRANSIENT_FOR,
+                                       XCB_ATOM_WM_NORMAL_HINTS,
+                                       XCB_ATOM_WM_HINTS,
+                                       e.WM_PROTOCOLS },
+            atom
+        )
+    )
+        read({ atom });
+    else
+        return;
+    if (atom == XCB_ATOM_WM_NORMAL_HINTS)
+        return state_.size_hints(window.id, window.size_hints, ParentRead(conn_, client->transient_for).receive());
+    state_.describe(window.id, std::move(window.properties));
+    if (atom != XCB_ATOM_WM_HINTS)
+        return;
+    // WM_HINTS is shared with the application. Recording what it now holds
+    // lets publication reassert the urgency State keeps.
+    state_.hint_urgency(window.id, window.urgent);
+    if (std::exchange(outputs_[window.id].urgent, window.urgent) != window.urgent)
+        published_revision_.reset();
 }
 
+// Docks and desktops can be closed too, and their protocols are not tracked.
 bool WindowManager::supports_protocol(xcb_window_t window, xcb_atom_t protocol) const
 {
-    return supports(conn_.get(), request_atoms(conn_.get(), window, ewmh_.get()->WM_PROTOCOLS), protocol);
+    auto protocols =
+        xproperty::receive(conn_.get(), xproperty::request(conn_.get(), window, conn_.ewmh()->WM_PROTOCOLS));
+    return std::ranges::contains(xproperty::words(protocols, XCB_ATOM_ATOM), protocol);
 }
 
 // The application's latest interaction time, possibly kept on a separate window.
@@ -310,16 +304,14 @@ bool WindowManager::supports_protocol(xcb_window_t window, xcb_atom_t protocol) 
 uint32_t WindowManager::read_user_time(xcb_window_t window) const
 {
     auto* c = conn_.get();
-    auto* e = ewmh_.get();
+    auto const& e = *conn_.ewmh();
     if (window == XCB_NONE)
         return 0;
-    auto time_cookie = request(c, window, e->_NET_WM_USER_TIME_WINDOW, XCB_ATOM_WINDOW, 1);
-    auto own_cookie = request(c, window, e->_NET_WM_USER_TIME, XCB_ATOM_CARDINAL, 1);
-    auto time_window = window_value(c, time_cookie);
-    auto own = scalar(c, own_cookie, XCB_ATOM_CARDINAL);
-    if (time_window != XCB_NONE)
-        own = scalar(c, request(c, time_window, e->_NET_WM_USER_TIME, XCB_ATOM_CARDINAL, 1), XCB_ATOM_CARDINAL);
-    return own.value_or(0);
+    auto window_cookie = xproperty::request(c, window, e._NET_WM_USER_TIME_WINDOW);
+    auto time = xproperty::receive(c, xproperty::request(c, window, e._NET_WM_USER_TIME));
+    if (auto other = xproperty::scalar(xproperty::receive(c, window_cookie), XCB_ATOM_WINDOW); other.value_or(XCB_NONE))
+        time = xproperty::receive(c, xproperty::request(c, *other, e._NET_WM_USER_TIME));
+    return xproperty::scalar(time, XCB_ATOM_CARDINAL).value_or(0);
 }
 
 } // namespace lwm

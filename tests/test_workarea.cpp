@@ -3,6 +3,17 @@
 
 using namespace lwm;
 
+namespace {
+// The insets one dock leaves on each edge of a monitor.
+struct Insets { int left, right, top, bottom; };
+Insets monitor_strut(DockStrut const& dock, Geometry root, Geometry monitor)
+{
+    auto area = working_area(monitor, root, { &dock, 1 });
+    int left = area.x - monitor.x, top = area.y - monitor.y;
+    return { left, monitor.width - area.width - left, top, monitor.height - area.height - top };
+}
+}
+
 TEST_CASE("Root-relative dock reservations project onto monitor edges", "[workarea]")
 {
     Geometry root{ 0, 0, 2304, 1024 };
@@ -20,8 +31,9 @@ TEST_CASE("Root-relative dock reservations project onto monitor edges", "[workar
     CHECK(monitor_strut(dock, root, right).top == 40);
     dock.top = { 40 }; // Legacy ranges cover both monitors.
     CHECK(monitor_strut(dock, root, right).top == 40);
-    dock.left = { 1300, 0, 767 };
+    dock = { .left = { 1300, 0, 767 } };
     CHECK(monitor_strut(dock, root, right).left == 20);
+    dock = { };
     dock.right = { 1044, 0, 1023 };
     CHECK(monitor_strut(dock, root, left).right == 20);
 }
@@ -35,15 +47,16 @@ TEST_CASE("Invalid and extreme dock reservations cannot wrap workareas", "[worka
     dock.bottom = dock.top;
     dock.left = dock.top;
     dock.right = dock.top;
-    auto projected = monitor_strut(dock, root, monitor);
-    CHECK(projected.top == 600);
-    CHECK(projected.bottom == 600);
-    CHECK(projected.left == 800);
-    CHECK(projected.right == 800);
+    // Reservations beyond the extent keep the origin and one pixel.
+    CHECK(working_area(monitor, root, { &dock, 1 }) == Geometry{ 100, 100, 1, 1 });
+    dock = { };
     dock.top = { 50, 900, 100 };
     CHECK(monitor_strut(dock, root, monitor).top == 0);
     dock.top = { 50 };
     CHECK(monitor_strut(dock, root, monitor).top == 0);
     dock.top = { 150 };
     CHECK(monitor_strut(dock, root, monitor).top == 50);
+    // Several docks on one edge reserve the deepest, not the sum.
+    DockStrut docks[] = { { .top = { 120 } }, { .top = { 150 } } };
+    CHECK(working_area(monitor, root, docks) == Geometry{ 100, 150, 800, 550 });
 }

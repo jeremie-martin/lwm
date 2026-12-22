@@ -2,11 +2,10 @@
 // restores a predecessor's graph, and places newcomers. Metadata updates reuse
 // the same classification defaults, rules and pending scratchpad claims.
 
-#include "state.hpp"
 #include "classification.hpp"
 #include "floating.hpp"
 #include "log.hpp"
-#include "window_rules.hpp"
+#include "state.hpp"
 #include <algorithm>
 #include <cassert>
 
@@ -20,55 +19,49 @@ WindowRole State::role(WindowObservation const& window) const
         return fixture->role;
     if (find(window.id))
         return WindowRole::Client;
-    return classify_window_type(window.type, window.transient_for != XCB_NONE).role;
+    return classify_window_type(window.properties.type, window.properties.transient_for != XCB_NONE).role;
 }
 
-// The application's current properties, read afresh whenever a client is observed.
-void State::describe(WindowObservation const& window)
+// The first matching rule supplies every action.
+std::optional<RuleActions> State::matching_rule(Client const& client) const
 {
-    auto& client = edit(window.id);
-    client.transient_for = window.transient_for;
-    client.wm_class_name = window.wm_class_name;
-    client.wm_class = window.wm_class;
-    client.name = window.name;
-    client.ewmh_type = window.type;
-    focus_hints(window.id, window.accepts_input, window.supports_take_focus);
-    match_rule(window.id);
+    auto rule = std::ranges::find_if(config_.rules, [&](auto const& rule) { return rule.matches(client); });
+    return rule == config_.rules.end() ? std::nullopt : std::optional{ rule->actions };
 }
 
+// Builds a newcomer on the desktop it asks for, else the focused monitor's.
 ScratchpadConfig const* State::install(WindowObservation const& window, uint64_t order, bool live)
 {
-    auto& client = clients_.try_emplace(window.id, ClientIntent{ .id = window.id, .order = order }).first->second;
-    describe(window);
-    auto const& rule = client.rule;
+    ClientIntent intent{ .id = window.id,
+                         .monitor = focused_monitor_,
+                         .workspace = monitors_[focused_monitor_].current_workspace,
+                         .fullscreen_monitors = window.fullscreen_monitors,
+                         .order = order };
+    Client client{ intent, window.properties };
+    client.rule = matching_rule(client);
     auto natural = default_floating(client);
     // Live scratchpad matches start hidden and floating, so they neither tile
     // nor take focus before the slot is claimed.
     auto const* scratchpad = live ? match_scratchpad(client) : nullptr;
     client.iconic = scratchpad != nullptr;
-    client.borderless = rule && rule->borderless.value_or(false);
-    if (scratchpad || (rule && rule->floating ? *rule->floating : natural.value_or(false)))
+    client.borderless = client.rule && client.rule->borderless.value_or(false);
+    if (scratchpad || (client.rule && client.rule->floating ? *client.rule->floating : natural.value_or(false)))
         client.mode = FloatingMode{ outset(window.geometry.value_or(Geometry{ 0, 0, 300, 200 }), border(client)) };
     LWM_LOG_DEBUG(
         "Client observed: window={:#x} transient_for={:#x} natural={} resolved={} rules_matched={}",
-        window.id,
-        window.transient_for,
+        client.id,
+        client.transient_for,
         natural ? (*natural ? "floating" : "tiled") : "retained",
         client_kind_str(client),
-        rule.has_value()
+        client.rule.has_value()
     );
     auto states = window.states;
     if (window.urgent)
         states.set(WindowState::DemandsAttention);
     if (window.desktop == STICKY_DESKTOP)
         states.set(WindowState::Sticky);
-    request_states(client.id, StateChange::Add, states);
-    client.fullscreen_monitors = window.fullscreen_monitors;
-
     // A sticky client is on every desktop, so an index cannot also pin it.
-    client.monitor = focused_monitor_;
-    client.workspace = monitors_[focused_monitor_].current_workspace;
-    if (window.desktop && !client.sticky)
+    if (window.desktop && !states.has(WindowState::Sticky))
     {
         if (auto placement = desktop_placement(*window.desktop))
         {
@@ -76,10 +69,10 @@ ScratchpadConfig const* State::install(WindowObservation const& window, uint64_t
             client.desktop_pinned = true;
         }
         else
-            LWM_LOG_WARN("Ignoring out-of-range _NET_WM_DESKTOP: window={:#x} desktop={}", window.id, *window.desktop);
+            LWM_LOG_WARN("Ignoring out-of-range _NET_WM_DESKTOP: window={:#x} desktop={}", client.id, *window.desktop);
     }
-    if (client.tiled())
-        attach(client);
+    insert(std::move(client));
+    request_states(window.id, StateChange::Add, states);
     return scratchpad;
 }
 
@@ -92,8 +85,8 @@ void State::admit(WindowObservation const& window)
         return;
     }
     auto const* scratchpad = install(window, register_window(window.id), true);
-    if (auto placement = prepare_placement(window.id, window.size_hints))
-        finish_placement(window.id, *placement, window.parent_geometry);
+    if (place(window.id, window.size_hints))
+        recenter(window.id, window.parent_geometry);
     if (auto const& admitted = require(window.id); admitted.monitor == focused_monitor_ && focusable(admitted))
         select_focus(window.id);
     if (scratchpad)
@@ -154,8 +147,10 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
         {
             // Only these application properties supersede saved intent. Idempotent
             // fullscreen assignment retains a surviving claim's original priority.
-            describe(window);
-            auto states = window.states;
+            auto& client = edit(id);
+            static_cast<WindowProperties&>(client) = window.properties;
+            client.rule = matching_rule(client);
+            auto const& states = window.states;
             sticky(id, states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP);
             modal(id, states.has(WindowState::Modal));
             fullscreen(id, states.has(WindowState::Fullscreen));
@@ -184,24 +179,22 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
     // Resolve every newcomer's placement and rule effects before deriving any
     // parent rectangle. Parents precede children in both passes; the complete
     // tiled scene therefore shapes even mixed-mode transient chains.
-    std::vector<std::pair<WindowObservation const*, PlacementGeometry>> placements;
-    std::vector<WindowObservation const*> chain;
+    std::vector<WindowObservation const*> unplaced, chain;
     for (auto* window : newcomers | std::views::keys)
     {
         chain.clear();
-        for (auto next = window->id; auto node = pending.extract(next); next = node.mapped()->transient_for)
+        for (auto next = window->id; auto node = pending.extract(next); next = node.mapped()->properties.transient_for)
             chain.push_back(node.mapped());
         for (auto* member : chain | std::views::reverse)
-            if (auto placement = prepare_placement(member->id, member->size_hints))
-                placements.emplace_back(member, *placement);
+            if (place(member->id, member->size_hints))
+                unplaced.push_back(member);
     }
     // Claims made during adoption, by applications or rules, rank in observation
     // order rather than dependency order, after every surviving claim.
     for (auto const& window : windows)
         if (auto const* client = find(window.id); client && client->fullscreen_claim >= first_new_claim)
             edit(window.id).fullscreen_claim = next_claim_++;
-    for (auto const& [window, placement] : placements)
-        finish_placement(window->id, placement, window->parent_geometry);
+    for (auto const* window : unplaced) recenter(window->id, window->parent_geometry);
 
     if (pointer)
         focus_monitor(monitor_at(monitors_, pointer->first, pointer->second).value_or(0));
@@ -218,153 +211,128 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
     for (auto* window : newcomers | std::views::keys) claim_pending_scratchpad(window->id);
 }
 
-// Live admission and batch adoption share preparation and geometry resolution.
-std::optional<State::PlacementGeometry> State::prepare_placement(xcb_window_t id, SizeHints const& hints)
+// Joins a newcomer to its parent, then applies its hints and rule. Returns whether
+// its frame still has to be centred, which waits until the whole scene is placed.
+// Initial hints choose only a position; the size is the window's own: ICCCM 2.0 made
+// the hint's width and height obsolete, and GTK 4 maps dialogs with a stale 1x1 there.
+bool State::place(xcb_window_t id, SizeHints const& hints)
 {
-    if (auto const* parent = find(require(id).transient_for))
+    auto const& client = require(id);
+    if (auto const* parent = find(client.transient_for))
         relocate(id, parent->monitor, parent->workspace).value();
-    auto placement = size_hint_geometry(id, hints, true);
-    apply_rule(id, placement ? &*placement : nullptr);
-    return placement;
+    bool unplaced = false;
+    if (auto const* floating = floating_mode(client))
+    {
+        auto frame = at_hint(client, floating->geometry, hints);
+        unplaced = !frame;
+        if (frame)
+            request_geometry(id, *frame);
+    }
+    return !apply_rule(id) && unplaced;
 }
 
-void State::size_hints(xcb_window_t id, SizeHints hints, std::optional<Geometry> parent_geometry)
-{
-    if (auto placement = size_hint_geometry(id, hints, false))
-        request_geometry(id, resolve_geometry(id, *placement, parent_geometry));
-}
-
-// Initial hints choose a monitor and an origin or anchor; the size is the window's
-// own: ICCCM 2.0 made the hint's width and height obsolete, and GTK 4 maps dialogs
-// with a stale 1x1 there. Later size-only updates resize and keep the origin.
-// Transients accept only user-supplied positions.
-std::optional<State::PlacementGeometry> State::size_hint_geometry(xcb_window_t id, SizeHints const& hints, bool initial)
+// Later size-only updates resize and keep the origin.
+void State::size_hints(xcb_window_t id, SizeHints const& hints, std::optional<Geometry> parent_geometry)
 {
     auto const& client = require(id);
     auto const* floating = floating_mode(client);
     if (!floating)
-        return std::nullopt;
-    bool anchored = client.transient_for != XCB_NONE;
-    auto rectangle = initial ? floating->geometry : resize_frame(client, floating->geometry, hints.width, hints.height);
-    auto position = hints.user_position ? hints.user_position : anchored ? std::nullopt : hints.program_position;
-    if (!initial && !position)
-        return PlacementGeometry{ rectangle };
-    if (position)
-    {
-        Geometry hinted{ position->first, position->second, rectangle.width, rectangle.height };
-        // Transient and client-pinned windows stay on their monitor; others may follow the hint.
-        auto target = anchored || client.desktop_pinned
-            ? (contains_center(monitors_[client.monitor].geometry, hinted) ? std::optional{ client.monitor } : std::nullopt)
-            : monitor_at(monitors_, hinted);
-        if (target)
-        {
-            if (initial && *target != client.monitor)
-                relocate(id, *target, monitors_[*target].current_workspace).value();
-            return PlacementGeometry{ hinted };
-        }
-    }
-    return PlacementGeometry{ rectangle, client.transient_for };
-}
-
-Geometry State::resolve_geometry(
-    xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> parent_geometry
-) const
-{
-    auto const& [rectangle, anchor] = placement;
-    if (!anchor)
-        return rectangle;
-    auto const* parent = find(*anchor);
-    return floating::place_floating(
-        working_area(monitors_[require(id).monitor]), rectangle.width, rectangle.height,
-        parent ? std::optional{ frame(*parent) } : *anchor != XCB_NONE ? parent_geometry : std::nullopt
-    );
-}
-
-void State::finish_placement(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> parent_geometry)
-{
-    auto rectangle = resolve_geometry(id, placement, parent_geometry);
-    if (floating_mode(require(id)))
-        geometry(id, rectangle);
-    else // A scratchpad rule can tile its initially floating candidate.
-        edit(id).mode = TiledMode{ rectangle };
-}
-
-// Type and transient updates change classification defaults. The default mode
-// applies unless the user chose one or a scratchpad owns the representation.
-void State::apply_default_mode(xcb_window_t id)
-{
-    auto const& c = require(id);
-    if (!c.preferences.floating && !is_scratchpad(id))
-        if (auto floating = default_floating(c))
-            set_mode(id, *floating);
-}
-
-// Admission defers the final frame until parents are placed. Metadata and
-// reload apply the same rule directly to the existing floating rectangle.
-void State::apply_rule(xcb_window_t window, PlacementGeometry* placement)
-{
-    auto const& client = require(window);
-    if (!client.rule)
         return;
-    auto const& rule = *client.rule;
-    LWM_LOG_DEBUG("Applying matched rule: window={:#x}", window);
-    if (rule.floating)
-        floating(window, *rule.floating);
+    auto frame = resize_frame(client, floating->geometry, hints.width, hints.height);
+    if (hints.position(client.transient_for != XCB_NONE))
+        frame = at_hint(client, frame, hints).value_or(centered(client, frame, parent_geometry));
+    request_geometry(id, frame);
+}
 
-    auto monitor = resolve_rule_monitor(rule, monitors());
+// The frame at its hinted position, if that is acceptable. Transient and
+// client-pinned windows stay on their monitor; others may follow the hint.
+std::optional<Geometry> State::at_hint(Client const& client, Geometry frame, SizeHints const& hints) const
+{
+    bool transient = client.transient_for != XCB_NONE;
+    auto position = hints.position(transient);
+    if (!position)
+        return std::nullopt;
+    std::tie(frame.x, frame.y) = *position;
+    bool accepted = transient || client.desktop_pinned ? contains_center(monitors_[client.monitor].geometry, frame)
+                                                       : monitor_at(monitors_, frame).has_value();
+    return accepted ? std::optional{ frame } : std::nullopt;
+}
+
+// Centred on the parent's presentation, or on the workarea without one. An
+// unmanaged parent is known only by its server rectangle.
+Geometry State::centered(Client const& client, Geometry frame, std::optional<Geometry> parent_geometry) const
+{
+    if (auto const* parent = find(client.transient_for))
+        parent_geometry = this->frame(*parent);
+    auto area = working_area(monitors_[client.monitor]);
+    return floating::place_floating(area, frame.width, frame.height, parent_geometry);
+}
+
+void State::recenter(xcb_window_t id, std::optional<Geometry> parent_geometry)
+{
+    auto& client = clients_.at(id);
+    // A scratchpad rule can tile its initially floating candidate, which then remembers the frame.
+    auto* floating = floating_mode(client);
+    auto& frame = floating ? floating->geometry : std::get<TiledMode>(client.mode).floating.value();
+    assign(frame, centered(client, frame, parent_geometry));
+}
+
+// Admission, metadata and reload apply a rule alike. Returns whether it chose the
+// floating frame's position.
+bool State::apply_rule(xcb_window_t id)
+{
+    auto& client = clients_.at(id);
+    if (!client.rule)
+        return false;
+    auto const& rule = *client.rule;
+    LWM_LOG_DEBUG("Applying matched rule: window={:#x}", id);
+    if (rule.floating)
+        floating(id, *rule.floating);
+
+    bool placed = false;
+    auto monitor = rule.monitor.and_then([&](auto const& selector) { return find_monitor(selector); });
     if (monitor || rule.workspace)
     {
         size_t target = monitor.value_or(client.monitor);
-        size_t workspace = std::min(rule.workspace.value_or(client.workspace), monitors()[target].workspaces.size() - 1);
-        if (placement && floating_mode(client) && target != client.monitor)
-            placement->anchor = XCB_NONE;
-        relocate(window, target, workspace, RelocationGeometry::Center).value();
+        size_t workspace = std::min(rule.workspace.value_or(client.workspace), monitors_[target].workspaces.size() - 1);
+        placed = !client.tiled() && target != client.monitor;
+        relocate(id, target, workspace, RelocationGeometry::Center).value();
     }
 
-    if (rule.borderless)
-        assign(clients_.at(window).borderless, *rule.borderless);
+    assign(client.borderless, rule.borderless.value_or(client.borderless));
     if (rule.skip_taskbar)
-        skip_taskbar(window, *rule.skip_taskbar);
+        skip_taskbar(id, *rule.skip_taskbar);
     if (rule.skip_pager)
-        skip_pager(window, *rule.skip_pager);
-    if (rule.sticky)
-        sticky(window, *rule.sticky);
+        skip_pager(id, *rule.skip_pager);
     if (rule.layer)
-        layer(window, *rule.layer);
-    if (rule.fullscreen)
-        fullscreen(window, *rule.fullscreen);
+        layer(id, *rule.layer);
+    sticky(id, rule.sticky.value_or(client.sticky));
+    fullscreen(id, rule.fullscreen.value_or(client.fullscreen()));
 
     auto const* mode = floating_mode(client);
     if (!mode || !rule.geometry)
-        return;
-    auto const& [position, width, height] = *rule.geometry;
-    auto frame = resize_frame(client, placement ? placement->frame : mode->geometry, width, height);
+        return placed;
+    auto const& [x, y, width, height] = *rule.geometry;
+    auto frame = resize_frame(client, mode->geometry, width, height);
     auto area = working_area(monitors_[client.monitor]);
-    if (position)
+    if (x && y)
     {
-        frame.x = geometry_coordinate(area.x + position->first);
-        frame.y = geometry_coordinate(area.y + position->second);
+        frame.x = geometry_coordinate(area.x + *x);
+        frame.y = geometry_coordinate(area.y + *y);
     }
     else
         frame = floating::place_floating(area, frame.width, frame.height, std::nullopt);
-    if (placement)
-        *placement = { frame };
-    else
-        geometry(window, frame);
+    geometry(id, frame);
+    return true;
 }
 
-// Metadata reconciles changed rule actions; losing a match leaves prior actions.
-void State::reconcile_metadata(xcb_window_t id)
+// A selector names a current output, or is an index that may not exist yet.
+std::optional<size_t> State::find_monitor(std::variant<size_t, std::string> const& selector) const
 {
-    bool changed = match_rule(id);
-    if (!claim_pending_scratchpad(id) && changed)
-        apply_rule(id);
-}
-
-bool State::match_rule(xcb_window_t id)
-{
-    auto const* rule = match_window_rules(config_.rules, require(id));
-    return assign(clients_.at(id).rule, rule ? std::optional{ *rule } : std::nullopt);
+    auto const* name = std::get_if<std::string>(&selector);
+    size_t index = name ? static_cast<size_t>(std::ranges::find(monitors_, *name, &Monitor::name) - monitors_.begin())
+                        : std::get<size_t>(selector);
+    return index < monitors_.size() ? std::optional{ index } : std::nullopt;
 }
 
 // Reload deliberately reapplies unchanged actions and does not claim pending launches.
@@ -372,43 +340,37 @@ void State::reapply_rules()
 {
     for (auto const* client : clients_by_order())
     {
-        match_rule(client->id);
+        assign(clients_.at(client->id).rule, matching_rule(*client));
         apply_rule(client->id);
     }
 }
 
-void State::title(xcb_window_t id, std::string value)
+// Type and transient changes update classification defaults, a new managed parent
+// attracts the client, and any metadata change can claim a pending launch or match
+// another rule. A rule applies only when its actions change; losing a match keeps them.
+void State::describe(xcb_window_t id, WindowProperties properties)
 {
-    if (assign(clients_.at(id).name, std::move(value)))
-        reconcile_metadata(id);
-}
-
-void State::window_class(xcb_window_t id, std::string instance, std::string name)
-{
-    bool changed = assign(clients_.at(id).wm_class_name, std::move(instance));
-    changed |= assign(clients_.at(id).wm_class, std::move(name));
-    if (changed)
-        reconcile_metadata(id);
-}
-
-void State::window_type(xcb_window_t id, WindowType type)
-{
-    if (assign(clients_.at(id).ewmh_type, type))
-        apply_default_mode(id);
-    reconcile_metadata(id);
-}
-
-// Following a managed parent derives its presentation after relocation.
-void State::transient(xcb_window_t id, xcb_window_t parent)
-{
-    if (assign(clients_.at(id).transient_for, parent))
+    auto& client = clients_.at(id);
+    bool reparented = properties.transient_for != client.transient_for;
+    bool reclassified = reparented || properties.type != client.type;
+    bool renamed = std::tie(properties.name, properties.wm_class, properties.wm_class_name)
+        != std::tie(client.name, client.wm_class, client.wm_class_name);
+    assign(static_cast<WindowProperties&>(client), std::move(properties));
+    // The default mode applies unless the user chose one or a scratchpad owns the representation.
+    if (auto floating = default_floating(client);
+        reclassified && floating && !client.preferences.floating && !is_scratchpad(id))
+        set_mode(id, *floating);
+    if (auto const* parent = find(client.transient_for); parent && reparented)
     {
-        apply_default_mode(id);
-        if (auto const* target = find(parent); target && relocate(id, target->monitor, target->workspace))
-            if (auto const* floating = floating_mode(require(id)))
-                geometry(id, resolve_geometry(id, { floating->geometry, parent }, std::nullopt));
+        relocate(id, parent->monitor, parent->workspace).value();
+        if (!client.tiled())
+            recenter(id);
     }
-    reconcile_metadata(id);
+    if (!reclassified && !renamed)
+        return;
+    bool rematched = assign(client.rule, matching_rule(client));
+    if (!claim_pending_scratchpad(id) && rematched)
+        apply_rule(id);
 }
 
 } // namespace lwm

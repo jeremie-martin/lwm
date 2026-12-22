@@ -105,16 +105,6 @@ struct DockStrut
     bool operator==(DockStrut const&) const = default;
 };
 
-/// One monitor's reserved edges, projected from every dock reservation.
-struct Strut
-{
-    uint32_t left = 0;
-    uint32_t right = 0;
-    uint32_t top = 0;
-    uint32_t bottom = 0;
-    bool operator==(Strut const&) const = default;
-};
-
 /// _NET_WM_FULLSCREEN_MONITORS: the heads at the top, bottom, left and right edges.
 using FullscreenMonitors = std::array<uint32_t, 4>;
 
@@ -196,6 +186,7 @@ struct GeometryRequest
 {
     std::optional<int16_t> x, y;
     std::optional<uint16_t> width, height;
+    bool operator==(GeometryRequest const&) const = default;
 };
 
 /// WM_NORMAL_HINTS placement fields. User positions always count; program
@@ -206,41 +197,41 @@ struct SizeHints
     std::optional<std::pair<int16_t, int16_t>> program_position;
     std::optional<uint16_t> width;
     std::optional<uint16_t> height;
+
+    auto const& position(bool transient) const { return transient || user_position ? user_position : program_position; }
     bool operator==(SizeHints const&) const = default;
 };
 
-/// Application properties observed when LWM first sees a window. The model
-/// derives role, placement and initial state from these values alone.
-struct WindowObservation
+/// Application properties a client keeps current: observed at admission and
+/// again on every change.
+struct WindowProperties
 {
-    xcb_window_t id = XCB_NONE;
     std::string name;
     std::string wm_class;
     std::string wm_class_name;
     WindowType type = WindowType::Normal;
     xcb_window_t transient_for = XCB_NONE;
+    bool accepts_input = true;        ///< WM_HINTS input (ICCCM default: true)
+    bool supports_take_focus = false; ///< WM_PROTOCOLS contains WM_TAKE_FOCUS
+
+    bool operator==(WindowProperties const&) const = default;
+};
+
+/// What LWM observes when it first sees a window. The model derives role,
+/// placement and initial state from these values alone.
+struct WindowObservation
+{
+    xcb_window_t id = XCB_NONE;
+    WindowProperties properties;
     std::optional<Geometry> parent_geometry; ///< Server rectangle of a viewable parent, used only if unmanaged
-    std::optional<uint32_t> desktop;          ///< _NET_WM_DESKTOP, including STICKY_DESKTOP
-    WindowStates states;                      ///< _NET_WM_STATE
-    bool accepts_input = true;                ///< WM_HINTS input (ICCCM default: true)
-    bool urgent = false;                      ///< WM_HINTS urgency
-    bool supports_take_focus = false;
+    std::optional<uint32_t> desktop;         ///< _NET_WM_DESKTOP, including STICKY_DESKTOP
+    WindowStates states;                     ///< _NET_WM_STATE
+    bool urgent = false;                     ///< WM_HINTS urgency
     std::optional<FullscreenMonitors> fullscreen_monitors;
-    bool mapped = false;            ///< Observed X mapping for shell publication
+    bool mapped = false;              ///< Observed X mapping for shell publication
     std::optional<Geometry> geometry; ///< Current server rectangle
     SizeHints size_hints;
     DockStrut strut;
-};
-
-/// A rule's floating frame: a position relative to the monitor's workarea, or
-/// centred when absent, and an inner size that defaults to the current one.
-struct RuleGeometry
-{
-    std::optional<std::pair<int16_t, int16_t>> position;
-    std::optional<uint16_t> width;
-    std::optional<uint16_t> height;
-
-    bool operator==(RuleGeometry const&) const = default;
 };
 
 /// Typed actions of a window rule. Unset fields leave the window unchanged.
@@ -255,7 +246,9 @@ struct RuleActions
     std::optional<bool> skip_taskbar;
     std::optional<bool> skip_pager;
     std::optional<bool> borderless;
-    std::optional<RuleGeometry> geometry;
+    /// The window inside its border. The position is relative to the workarea;
+    /// without one the frame is centred.
+    std::optional<GeometryRequest> geometry;
 
     bool operator==(RuleActions const&) const = default;
 };
@@ -325,24 +318,15 @@ struct NamedScratchpad
 
 /// A managed normal window. Placement is always a valid monitor/workspace pair;
 /// docks and desktop windows are Fixtures and never Clients.
-struct Client : ClientIntent
+struct Client : ClientIntent, WindowProperties
 {
     bool tiled() const { return std::holds_alternative<TiledMode>(mode); }
-
-    std::string name;
-    std::string wm_class;
-    std::string wm_class_name;
-    WindowType ewmh_type = WindowType::Normal;
-    xcb_window_t transient_for = XCB_NONE;
 
     bool sticky = false;         ///< _NET_WM_STATE_STICKY
     bool maximized_horz = false; ///< Retained for any mode; only floating presentation honors it
     bool maximized_vert = false;
     bool modal = false;          ///< _NET_WM_STATE_MODAL
-
-    bool accepts_input = true;        ///< WM_HINTS input field (ICCCM default: true)
-    bool supports_take_focus = false; ///< WM_PROTOCOLS contains WM_TAKE_FOCUS
-    uint32_t user_time = 0; ///< Latest explicit focus time LWM recorded
+    uint32_t user_time = 0;      ///< Latest explicit focus time LWM recorded
 
     /// Actions of the rule matched at the last manage, metadata change, or
     /// reload. Metadata changes apply a rule only when this result changes.
@@ -373,16 +357,6 @@ struct Fixture : FixtureIntent
 
 inline char const* fixture_role_str(WindowRole role) { return role == WindowRole::Dock ? "dock" : "desktop"; }
 
-/// Split 0 divides master and stack; split i > 0 divides stack slot i
-/// from the remaining slots. Identity is stable when the window count changes.
-struct SplitAddress
-{
-    uint32_t index = 0;
-    auto operator<=>(SplitAddress const&) const = default;
-};
-
-using SplitRatioMap = std::map<SplitAddress, double>;
-
 enum class LayoutStrategy
 {
     MasterStack,
@@ -408,12 +382,12 @@ struct Workspace
     xcb_window_t preferred_tile = XCB_NONE; ///< Destination preference; actual tiled focus clears it
 
     LayoutStrategy layout_strategy = LayoutStrategy::MasterStack;
-    SplitRatioMap split_ratios; ///< Per-workspace split ratios, keyed by split index
+    std::map<uint32_t, double> split_ratios; ///< Keyed by split index; absent splits take the default
 
     auto find_window(this auto& self, xcb_window_t id) { return std::ranges::find(self.windows, id); }
-    double ratio(SplitAddress address, double fallback) const
+    double ratio(uint32_t split, double fallback) const
     {
-        auto it = split_ratios.find(address);
+        auto it = split_ratios.find(split);
         return it == split_ratios.end() ? fallback : it->second;
     }
     bool operator==(Workspace const&) const = default;

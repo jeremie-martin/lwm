@@ -1,10 +1,9 @@
 #pragma once
 #include "types.hpp"
+#include <span>
 
 namespace lwm {
-// Project root-relative reservations onto one monitor's rectangular workarea.
-Strut monitor_strut(DockStrut const& dock, Geometry root, Geometry monitor);
-// The monitor rectangle less a reservation. Oversized reservations consume the
-// extent without shifting the origin.
-Geometry working_area(Geometry monitor, Strut strut);
+// The monitor rectangle less the deepest root-relative reservation on each edge.
+// Oversized reservations consume the extent without shifting the origin.
+Geometry working_area(Geometry monitor, Geometry root, std::span<DockStrut const> docks);
 } // namespace lwm

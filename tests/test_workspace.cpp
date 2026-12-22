@@ -7,6 +7,17 @@ using namespace lwm;
 
 namespace {
 
+// One legacy dock on a root that is exactly the monitor.
+struct Strut
+{
+    uint32_t left = 0, right = 0, top = 0, bottom = 0;
+};
+Geometry working_area(Geometry monitor, Strut strut)
+{
+    DockStrut dock{ { strut.left }, { strut.right }, { strut.top }, { strut.bottom } };
+    return lwm::working_area(monitor, monitor, { &dock, 1 });
+}
+
 void init_workspaces(Monitor& monitor, size_t count = 10)
 {
     monitor.workspaces.assign(count, Workspace{});

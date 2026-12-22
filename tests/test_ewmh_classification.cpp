@@ -87,7 +87,7 @@ TEST_CASE("Normal windows honor transient flag", "[ewmh][classification]")
 TEST_CASE("Effective values let preferences override defaults and state project the layer", "[classification]")
 {
     Client client;
-    client.ewmh_type = WindowType::Utility;
+    client.type = WindowType::Utility;
     CHECK(effective_layer(client) == LayerHint::Above);
     CHECK(skips_taskbar(client));
     CHECK(default_floating(client) == true);
@@ -108,13 +108,13 @@ TEST_CASE("Effective values let preferences override defaults and state project 
 
     // Transients skip taskbar and pager by default, including dialogs.
     Client dialog;
-    dialog.ewmh_type = WindowType::Dialog;
+    dialog.type = WindowType::Dialog;
     CHECK_FALSE(skips_pager(dialog));
     dialog.transient_for = 42;
     CHECK(skips_pager(dialog));
 
     // Runtime conversion into dock, desktop or popup types has no normal default.
     Client dock;
-    dock.ewmh_type = WindowType::Dock;
+    dock.type = WindowType::Dock;
     CHECK_FALSE(default_floating(dock));
 }

@@ -7,14 +7,12 @@ add_library(liblwm STATIC
     core/requests.cpp
     core/drag.cpp
     core/classification.cpp
-    core/ewmh.cpp
     core/floating.cpp
     core/stacking.cpp
     core/state.cpp
     core/geometry.cpp
     core/command.cpp
     core/restart.cpp
-    core/window_rules.cpp
     config/config.cpp
     layout/layout.cpp
     wm_actions.cpp

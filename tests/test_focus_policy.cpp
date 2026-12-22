@@ -51,13 +51,13 @@ TEST_CASE("Automatic focus excludes clients that cannot hold focus", "[focus][po
         REQUIRE(state.fallback(1) == 1);
     }
     SECTION("Hidden workspace") { state.relocate(1, 0, 1).value(); }
-    SECTION("Neither input protocol") { state.focus_hints(1, false, false); }
+    SECTION("Neither input protocol") { test::focus_hints(state, 1, false, false); }
     SECTION("Fullscreen suppression")
     {
         add(state, 2);
         state.fullscreen(2, true);
         REQUIRE(state.fallback(0) == 2);
-        state.focus_hints(2, false, false);
+        test::focus_hints(state, 2, false, false);
     }
     CHECK(state.focusable(state.require(1)) == (state.require(1).monitor == 1));
     REQUIRE(state.fallback(0) == XCB_NONE);
@@ -70,12 +70,12 @@ TEST_CASE("Fullscreen transients and either input protocol keep focus eligibilit
     add(state, 1);
     add_floating(state, 2);
     state.fullscreen(1, true);
-    state.transient(2, 1);
-    state.focus_hints(2, false, true);
+    test::transient(state, 2, 1);
+    test::focus_hints(state, 2, false, true);
     CHECK(state.focusable(state.require(2)));
-    state.focus_hints(2, true, false);
+    test::focus_hints(state, 2, true, false);
     CHECK(state.focusable(state.require(2)));
-    state.transient(2, XCB_NONE);
+    test::transient(state, 2, XCB_NONE);
     CHECK_FALSE(state.focusable(state.require(2)));
 }
 
@@ -170,7 +170,7 @@ TEST_CASE("Activation owns restoration and placement and refuses ineligible clie
     SECTION("Unknown ID") { state.focus(99); }
     SECTION("No input protocol")
     {
-        state.focus_hints(1, false, false);
+        test::focus_hints(state, 1, false, false);
         state.focus(1);
     }
     state.settle();
@@ -220,7 +220,7 @@ TEST_CASE("Settling cancels an invalidated drag and repairs focus", "[focus][sta
     add(state, 1);
     add(state, 2);
     add_floating(state, 3);
-    state.transient(3, 2);
+    test::transient(state, 3, 2);
     state.focus(1);
     SECTION("Window drag")
     {

@@ -1,9 +1,10 @@
 #pragma once
 
 #include "floating.hpp"
+#include "lwm/config/config.hpp"
+#include "lwm/layout/layout.hpp"
 #include "restart.hpp"
 #include "types.hpp"
-#include "lwm/layout/layout.hpp"
 #include <expected>
 #include <optional>
 #include <span>
@@ -35,11 +36,14 @@ public:
         Geometry start_geometry;
         floating::ResizeEdge edges;
     };
-    struct SplitDrag
+    struct SplitHit
     {
+        Split split;
         size_t monitor;
+    };
+    struct SplitDrag : SplitHit
+    {
         size_t workspace;
-        SplitHitResult split;
         Geometry area;
         LayoutStrategy strategy;
         std::vector<xcb_window_t> participants;
@@ -53,11 +57,6 @@ public:
         int32_t dx() const { return last_x - start_x; }
         int32_t dy() const { return last_y - start_y; }
     };
-    struct SplitHit
-    {
-        SplitHitResult hit;
-        size_t monitor;
-    };
     // An interaction to begin once the shell holds the pointer.
     struct Grip
     {
@@ -69,7 +68,7 @@ public:
     {
         bool consumed; ///< The client does not receive the click
         std::optional<Interaction> interaction;
-        std::optional<Action> action; ///< A binding's action, run after this press
+        std::optional<Action> action;    ///< A binding's action, run after this press
         xcb_window_t subject = XCB_NONE; ///< The client that action targets; none over no client
     };
 
@@ -87,6 +86,7 @@ public:
     Client const* find(xcb_window_t id) const;
     Client const& require(xcb_window_t id) const;
     Fixture const* find_fixture(xcb_window_t id) const;
+    bool manages(xcb_window_t id) const { return clients_.contains(id) || fixtures_.contains(id); }
     std::vector<Client const*> clients_by_order() const;
     // How LWM manages an observed window. Established identity wins: a restored
     // fixture keeps its role and a restored client stays a client.
@@ -100,9 +100,11 @@ public:
     // Startup: register the whole scene, reconcile a restored graph with it,
     // place newcomers, and choose focus. A pointer selects the initial monitor.
     void adopt(
-        std::vector<WindowObservation> const& windows, std::optional<std::pair<int16_t, int16_t>> pointer = std::nullopt
+        std::vector<WindowObservation> const& windows,
+        std::optional<std::pair<int16_t, int16_t>> pointer = std::nullopt
     );
-    // The candidate's placement must be valid; tiled clients join their workspace.
+    // The candidate's registration rank must be unused and its placement valid;
+    // tiled clients join their workspace.
     void insert(Client client);
     // Dock reservations shape every monitor's workarea while the dock is registered.
     void insert_fixture(xcb_window_t id, WindowRole role, DockStrut strut = { });
@@ -221,13 +223,16 @@ public:
     // An interaction enables fullscreen and renews priority, even if already enabled.
     void request_fullscreen(xcb_window_t id);
     void maximize(xcb_window_t id, bool horizontal, bool vertical);
-    void modal(xcb_window_t id, bool enabled);
-    void layer(xcb_window_t id, LayerHint hint);
-    void skip_taskbar(xcb_window_t id, bool enabled);
-    void skip_pager(xcb_window_t id, bool enabled);
+    void modal(xcb_window_t id, bool enabled) { assign(clients_.at(id).modal, enabled); }
+    void layer(xcb_window_t id, LayerHint hint) { assign(clients_.at(id).preferences.layer, hint); }
+    void skip_taskbar(xcb_window_t id, bool enabled) { assign(clients_.at(id).preferences.skip_taskbar, enabled); }
+    void skip_pager(xcb_window_t id, bool enabled) { assign(clients_.at(id).preferences.skip_pager, enabled); }
     // Enabling is ignored for the active client, which already has attention.
     void urgency(xcb_window_t id, bool Urgency::* source, bool enabled);
-    void fullscreen_monitors(xcb_window_t id, std::optional<FullscreenMonitors> value);
+    void fullscreen_monitors(xcb_window_t id, FullscreenMonitors value)
+    {
+        assign(clients_.at(id).fullscreen_monitors, value);
+    }
 
     // Application and pager requests, already decoded by the shell
     // _NET_WM_STATE: read the complete request first; fullscreen dominates maximize.
@@ -250,14 +255,10 @@ public:
     // application's request.
     void hint_urgency(xcb_window_t id, bool urgent);
 
-    // Metadata updates resolve classification defaults, parent placement,
-    // changed rule actions and pending scratchpad claims.
-    void title(xcb_window_t id, std::string value);
-    void window_class(xcb_window_t id, std::string instance, std::string name);
-    void window_type(xcb_window_t id, WindowType type);
-    void transient(xcb_window_t id, xcb_window_t parent);
-    void size_hints(xcb_window_t id, SizeHints hints, std::optional<Geometry> parent_geometry = std::nullopt);
-    void focus_hints(xcb_window_t id, bool input, bool take_focus);
+    // The application's current properties. Changes resolve classification defaults,
+    // parent placement, changed rule actions and pending scratchpad claims.
+    void describe(xcb_window_t id, WindowProperties properties);
+    void size_hints(xcb_window_t id, SizeHints const& hints, std::optional<Geometry> parent_geometry = std::nullopt);
 
     // Workspaces
     // Valid no-ops succeed with false; invalid destinations leave State untouched.
@@ -266,7 +267,7 @@ public:
     void cycle_workspace(int step);
     void toggle_workspace();
     void layout(size_t monitor, LayoutStrategy strategy);
-    void ratio(size_t monitor, SplitAddress address, double value);
+    void ratio(size_t monitor, uint32_t split, double value);
     // The focused monitor's root split, within the configured ratio bounds.
     bool set_ratio(double value);
     void adjust_ratio(double delta);
@@ -356,30 +357,22 @@ private:
     std::optional<TileSlot> detach(Client const& client);
 
     // Admission, rules and metadata
-    void describe(WindowObservation const& window);
+    std::optional<RuleActions> matching_rule(Client const& client) const;
     ScratchpadConfig const* install(WindowObservation const& window, uint64_t order, bool live);
-    // A positioned frame, or a size to center once its parent has been placed.
-    struct PlacementGeometry
-    {
-        Geometry frame;
-        std::optional<xcb_window_t> anchor; ///< NONE centers on the workarea, nullopt keeps the origin
-    };
-    std::optional<PlacementGeometry> prepare_placement(xcb_window_t id, SizeHints const& hints);
-    std::optional<PlacementGeometry> size_hint_geometry(xcb_window_t id, SizeHints const& hints, bool initial);
-    Geometry resolve_geometry(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> parent_geometry) const;
-    void finish_placement(xcb_window_t id, PlacementGeometry const& placement, std::optional<Geometry> parent_geometry);
-    void apply_rule(xcb_window_t id, PlacementGeometry* placement = nullptr);
-    void apply_default_mode(xcb_window_t id);
-    bool match_rule(xcb_window_t id);
+    bool place(xcb_window_t id, SizeHints const& hints);
+    std::optional<Geometry> at_hint(Client const& client, Geometry frame, SizeHints const& hints) const;
+    Geometry centered(Client const& client, Geometry frame, std::optional<Geometry> parent_geometry) const;
+    void recenter(xcb_window_t id, std::optional<Geometry> parent_geometry = std::nullopt);
+    bool apply_rule(xcb_window_t id);
+    std::optional<size_t> find_monitor(std::variant<size_t, std::string> const& selector) const;
     void reapply_rules();
-    void reconcile_metadata(xcb_window_t id);
 
     // Configuration and topology
     void rebind(bool heads_changed = false);
     void forget_missing_tile_slot(Client& client) const;
 
     // Views and geometry
-    Layout layout() const { return { config_.appearance.padding, config_.layout }; }
+    Arrangement arrange(size_t count, Monitor const& monitor, Workspace const& workspace) const;
     bool shows(size_t monitor, size_t workspace) const;
     // One monitor for the duration of a read. Parent paths can cross monitors.
     struct View
@@ -406,7 +399,12 @@ private:
     Presentation presentation(Client const& client, Geometry frame) const;
     // Keep one pixel of window inside the frame; entry uses the largest X extent.
     uint32_t border(Client const& client, Geometry frame = { 0, 0, UINT16_MAX, UINT16_MAX }) const;
-    Geometry resize_frame(Client const& client, Geometry frame, std::optional<uint16_t> width, std::optional<uint16_t> height) const;
+    Geometry resize_frame(
+        Client const& client,
+        Geometry frame,
+        std::optional<uint16_t> width,
+        std::optional<uint16_t> height
+    ) const;
     void request_geometry(xcb_window_t id, Geometry rectangle);
     void set_mode(xcb_window_t id, bool floating);
 
@@ -434,7 +432,7 @@ private:
     struct GapClick
     {
         uint32_t time;
-        SplitAddress address;
+        uint32_t split;
         std::string output;
         size_t workspace;
     };

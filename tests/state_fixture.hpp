@@ -79,20 +79,42 @@ inline void iconic(State& state, xcb_window_t id, bool enabled)
     state.iconic(id, enabled);
 }
 
+// One changed application property, as its notification delivers it.
+template <typename Edit> void describe(State& state, xcb_window_t id, Edit edit)
+{
+    WindowProperties properties = state.require(id);
+    edit(properties);
+    state.describe(id, std::move(properties));
+}
+inline void title(State& state, xcb_window_t id, std::string value)
+{
+    describe(state, id, [&](auto& properties) { properties.name = std::move(value); });
+}
+inline void window_class(State& state, xcb_window_t id, std::string instance, std::string name)
+{
+    describe(state, id, [&](auto& p) { p.wm_class_name = std::move(instance), p.wm_class = std::move(name); });
+}
+inline void window_type(State& state, xcb_window_t id, WindowType type)
+{
+    describe(state, id, [&](auto& properties) { properties.type = type; });
+}
+inline void transient(State& state, xcb_window_t id, xcb_window_t parent)
+{
+    describe(state, id, [&](auto& properties) { properties.transient_for = parent; });
+}
+inline void focus_hints(State& state, xcb_window_t id, bool input, bool take_focus)
+{
+    describe(state, id, [&](auto& p) { p.accepts_input = input, p.supports_take_focus = take_focus; });
+}
+
 // Application observations for restart tests carry no private WM intent.
 inline WindowObservation observe(Client const& client, std::optional<uint32_t> desktop = std::nullopt)
 {
     WindowObservation window{
         .id = client.id,
-        .name = client.name,
-        .wm_class = client.wm_class,
-        .wm_class_name = client.wm_class_name,
-        .type = client.ewmh_type,
-        .transient_for = client.transient_for,
+        .properties = client,
         .desktop = desktop,
-        .accepts_input = client.accepts_input,
         .urgent = client.urgency.app,
-        .supports_take_focus = client.supports_take_focus,
         .fullscreen_monitors = client.fullscreen_monitors,
     };
     window.states.set(WindowState::Fullscreen, client.fullscreen());
@@ -118,6 +140,7 @@ inline Client const& add(State& state, xcb_window_t id, ClientSpec spec = { })
     client.id = id;
     client.monitor = spec.monitor;
     client.workspace = spec.workspace;
+    client.order = state.next_order();
     if (spec.floating)
         client.mode = FloatingMode{ spec.geometry };
     else

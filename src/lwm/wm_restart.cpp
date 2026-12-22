@@ -31,10 +31,10 @@ std::pair<bool, std::optional<restart::Snapshot>> WindowManager::release_predece
     if (restarted)
         close(fd);
     unsetenv(kPredecessorConnection);
-    auto root = conn_.screen()->root;
-    auto text = restarted ? xproperty::text(conn_.get(), root, ewmh_.atoms.lwm_restart, ewmh_.get()->UTF8_STRING)
+    auto root = conn_.root();
+    auto text = restarted ? xproperty::text(conn_.get(), root, conn_.atoms.lwm_restart, conn_.ewmh()->UTF8_STRING)
                           : std::nullopt;
-    xcb_delete_property(conn_.get(), root, ewmh_.atoms.lwm_restart);
+    xcb_delete_property(conn_.get(), root, conn_.atoms.lwm_restart);
     if (!text)
         return { restarted, std::nullopt };
     auto snapshot = restart::decode(*text);
@@ -49,10 +49,10 @@ std::pair<bool, std::optional<restart::Snapshot>> WindowManager::release_predece
 void WindowManager::prepare_restart()
 {
     auto* c = conn_.get();
-    auto root = conn_.screen()->root;
+    auto root = conn_.root();
     // A snapshot the server would refuse is dropped; the successor adopts windows afresh.
     auto text = restart::encode(state_.snapshot());
-    if (write_property(root, ewmh_.atoms.lwm_restart, ewmh_.get()->UTF8_STRING, 8, text))
+    if (write_property(root, conn_.atoms.lwm_restart, conn_.ewmh()->UTF8_STRING, 8, text))
         LWM_LOG_INFO("Restart state serialized: clients={} bytes={}", state_.clients().size(), text.size());
     else
         LWM_LOG_WARN("Restart state not saved: bytes={} exceeds the request limit", text.size());
@@ -66,7 +66,7 @@ void WindowManager::prepare_restart()
         if (window != root && window != wm_window_)
             release_window(window);
     xcb_randr_select_input(c, root, 0);
-    xcb_set_selection_owner(c, XCB_NONE, ewmh_.atoms.wm_s0, XCB_CURRENT_TIME);
+    xcb_set_selection_owner(c, XCB_NONE, conn_.atoms.wm_s0, XCB_CURRENT_TIME);
 
     // A duplicate of the descriptor, unlike XCB's own, survives exec and keeps the
     // connection open until the successor or a failed-exec recovery closes it.

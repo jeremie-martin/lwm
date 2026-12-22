@@ -12,38 +12,34 @@ void State::request_states(xcb_window_t id, StateChange change, WindowStates req
     auto const* client = find(id);
     if (!client)
         return;
-    auto enable = [change](bool current) { return change == StateChange::Toggle ? !current : change == StateChange::Add; };
-    auto value = [&](WindowState state, bool current) { return requested.has(state) ? enable(current) : current; };
-    bool fullscreen = value(WindowState::Fullscreen, client->fullscreen());
-    bool horizontal = value(WindowState::MaximizedHorz, client->maximized_horz);
-    bool vertical = value(WindowState::MaximizedVert, client->maximized_vert);
-    if (!fullscreen && client->fullscreen())
+    auto next = [&](WindowState state, bool current)
+    { return !requested.has(state) ? current : change == StateChange::Toggle ? !current : change == StateChange::Add; };
+    // Leaving fullscreen lets the same request maximize; entering it comes last and clears maximize.
+    bool fullscreen = next(WindowState::Fullscreen, client->fullscreen());
+    if (!fullscreen)
         this->fullscreen(id, false);
+    maximize(
+        id,
+        next(WindowState::MaximizedHorz, client->maximized_horz),
+        next(WindowState::MaximizedVert, client->maximized_vert)
+    );
     bool above_requested = requested.has(WindowState::Above);
-    bool below_requested = requested.has(WindowState::Below);
-    if (above_requested || below_requested)
+    if (above_requested || requested.has(WindowState::Below))
     {
+        // The pair is exclusive: a requested layer wins over the current one, Above first.
         auto current = client->preferences.layer.value_or(effective_layer(*client));
-        bool above = value(WindowState::Above, current == LayerHint::Above);
-        bool below = value(WindowState::Below, current == LayerHint::Below);
-        if (above_requested && above)
-            below = false;
-        else if (below_requested && below)
-            above = false;
+        bool above = next(WindowState::Above, current == LayerHint::Above);
+        bool below = next(WindowState::Below, current == LayerHint::Below);
+        above = above && (above_requested || !below);
         layer(id, above ? LayerHint::Above : below ? LayerHint::Below : LayerHint::Normal);
     }
     if (requested.has(WindowState::SkipTaskbar))
-        skip_taskbar(id, enable(skips_taskbar(*client)));
+        skip_taskbar(id, next(WindowState::SkipTaskbar, skips_taskbar(*client)));
     if (requested.has(WindowState::SkipPager))
-        skip_pager(id, enable(skips_pager(*client)));
-    if (requested.has(WindowState::Sticky))
-        sticky(id, enable(client->sticky));
-    if (requested.has(WindowState::Modal))
-        modal(id, enable(client->modal));
-    if (requested.has(WindowState::DemandsAttention))
-        urgency(id, &Urgency::app, enable(client->urgency.app));
-    if (requested.has(WindowState::MaximizedHorz) || requested.has(WindowState::MaximizedVert))
-        maximize(id, horizontal, vertical);
+        skip_pager(id, next(WindowState::SkipPager, skips_pager(*client)));
+    sticky(id, next(WindowState::Sticky, client->sticky));
+    modal(id, next(WindowState::Modal, client->modal));
+    urgency(id, &Urgency::app, next(WindowState::DemandsAttention, client->urgency.app));
     if (fullscreen && requested.has(WindowState::Fullscreen))
         request_fullscreen(id);
 }

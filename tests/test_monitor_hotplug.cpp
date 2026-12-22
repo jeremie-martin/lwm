@@ -24,14 +24,14 @@ TEST_CASE("Output reconciliation preserves complete surviving workspace state", 
     state.switch_workspace(0, 1).value();
     state.switch_workspace(0, 2).value();
     state.layout(0, LayoutStrategy::Monocle);
-    state.ratio(0, SplitAddress{ 1 }, 0.3);
+    state.ratio(0, 1, 0.3);
     test::outputs(state, { test::output("B", -2000), test::output("A", -1000), test::output("C", 1000) });
     auto const& restored = state.monitors()[1].workspaces[2];
     CHECK(state.monitors()[1].name == "A");
     CHECK(restored.windows == std::vector<xcb_window_t>{ 10, 20 });
     CHECK(restored.preferred_tile == 10);
     CHECK(restored.layout_strategy == LayoutStrategy::Monocle);
-    CHECK(restored.split_ratios.at(SplitAddress{ 1 }) == 0.3);
+    CHECK(restored.split_ratios.at(1) == 0.3);
     CHECK(state.monitors()[1].current_workspace == 2);
     CHECK(state.monitors()[1].previous_workspace == 1);
     CHECK(state.monitors()[1].geometry.x == -1000);
@@ -44,10 +44,10 @@ TEST_CASE("Removed outputs merge tiled membership without replacing surviving po
     auto state = test::state(2);
     test::outputs(state, { test::output("gone"), test::output("kept", 1000) });
     state.switch_workspace(0, 1).value();
-    state.ratio(0, SplitAddress{ 0 }, 0.8);
+    state.ratio(0, 0, 0.8);
     state.switch_workspace(0, 0).value();
     state.switch_workspace(1, 1).value();
-    state.ratio(1, SplitAddress{ 0 }, 0.4);
+    state.ratio(1, 0, 0.4);
     state.switch_workspace(1, 0).value();
     xcb_window_t expected = 20;
     SECTION("surviving focus takes precedence")
@@ -68,19 +68,19 @@ TEST_CASE("Removed outputs merge tiled membership without replacing surviving po
     CHECK(ws.preferred_tile == expected);
     CHECK(ws.windows[ws.windows.size() - 2] == 10);
     CHECK(ws.windows.back() == 20);
-    CHECK(ws.split_ratios.at(SplitAddress{ 0 }) == 0.4);
+    CHECK(ws.split_ratios.at(0) == 0.4);
 }
 
 TEST_CASE("Repeated output refresh does not duplicate membership or discard ratios", "[hotplug][monitor][sequence]")
 {
     auto state = test::state();
     test::add(state, 42);
-    state.ratio(0, SplitAddress{ 0 }, 0.7);
+    state.ratio(0, 0, 0.7);
     for (int i = 0; i < 20; ++i)
     {
         test::outputs(state, { test::output("M0", static_cast<int16_t>(i * 10)) });
         REQUIRE(state.monitors()[0].workspaces[0].windows == std::vector<xcb_window_t>{ 42 });
-        REQUIRE(state.monitors()[0].workspaces[0].split_ratios.at(SplitAddress{ 0 }) == 0.7);
+        REQUIRE(state.monitors()[0].workspaces[0].split_ratios.at(0) == 0.7);
     }
 }
 
@@ -138,7 +138,7 @@ TEST_CASE("Identical topology preserves interaction context and revision", "[hot
         REQUIRE(state.drag());
         state.drag_to(600, 400);
         state.end_drag(true);
-        CHECK(state.monitors()[0].current().split_ratios.at(hit->hit.address) > 0.5);
+        CHECK(state.monitors()[0].current().split_ratios.at(hit->split.index) > 0.5);
     }
 }
 

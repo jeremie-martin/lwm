@@ -1,6 +1,7 @@
-#include "lwm/core/xproperty.hpp"
 #include "lwm/core/log.hpp"
+#include "lwm/core/xproperty.hpp"
 #include "wm.hpp"
+#include <format>
 #include <xcb/xcb_icccm.h>
 
 namespace lwm {
@@ -33,26 +34,18 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
         auto const& error = event_as<xcb_generic_error_t>(event);
         // Unchecked requests can race with client destruction. Keep those visible
         // at DEBUG, without letting a broken client flood the diagnostic queue.
+        auto text = std::format(
+            "code={} opcode={}:{} resource={:#x} sequence={}",
+            error.error_code,
+            error.major_code,
+            error.minor_code,
+            error.resource_id,
+            error.full_sequence
+        );
         if (error.error_code == XCB_WINDOW || error.error_code == XCB_DRAWABLE)
-            LWM_LOG_DEBUG_LIMIT(
-                std::chrono::seconds(5),
-                "X resource error: code={} opcode={}:{} resource={:#x} sequence={}",
-                error.error_code,
-                error.major_code,
-                error.minor_code,
-                error.resource_id,
-                error.full_sequence
-            );
+            LWM_LOG_DEBUG_LIMIT(std::chrono::seconds(5), "X resource error: {}", text);
         else
-            LWM_LOG_WARN_LIMIT(
-                std::chrono::seconds(5),
-                "X protocol error: code={} opcode={}:{} resource={:#x} sequence={}",
-                error.error_code,
-                error.major_code,
-                error.minor_code,
-                error.resource_id,
-                error.full_sequence
-            );
+            LWM_LOG_WARN_LIMIT(std::chrono::seconds(5), "X protocol error: {}", text);
         return;
     }
     // Key, button, motion and crossing events share one wire layout up to the timestamp.
@@ -76,19 +69,21 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
         {
             auto const& e = event_as<xcb_configure_notify_event_t>(event);
             // The root's own notification is all that announces redefined RandR monitors.
-            monitors_dirty_ |= e.window == conn_.screen()->root;
+            monitors_dirty_ |= e.window == conn_.root();
             // A mismatch is usually LWM's own superseded configure, but may be an
             // external change: forget the written geometry so the next publication
             // rewrites it, without forcing one now.
-            State::Presentation observed{ { e.x, e.y, e.width, e.height }, e.border_width };
+            State::Presentation observed{
+                { e.x, e.y, e.width, e.height },
+                e.border_width
+            };
             if (auto it = outputs_.find(e.window); it != outputs_.end() && it->second.presentation != observed)
                 it->second.presentation.reset();
             break;
         }
         // A managed window is already mapped, or will be when this operation completes.
         case XCB_MAP_REQUEST:
-            if (auto window = event_as<xcb_map_request_event_t>(event).window;
-                !state_.find(window) && !state_.find_fixture(window))
+            if (auto window = event_as<xcb_map_request_event_t>(event).window; !state_.manages(window))
                 for (auto const& observed : observe({ &window, 1 }))
                 {
                     state_.admit(observed);
@@ -125,12 +120,12 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
             break;
         case XCB_REPARENT_NOTIFY:
             if (auto const& reparent = event_as<xcb_reparent_notify_event_t>(event);
-                !synthetic && reparent.parent != conn_.screen()->root)
+                !synthetic && reparent.parent != conn_.root())
                 unmanage(reparent.window, false);
             break;
         case XCB_ENTER_NOTIFY:
-            if (auto const& e = event_as<xcb_enter_notify_event_t>(event); e.event == conn_.screen()->root
-                || (e.mode == XCB_NOTIFY_MODE_NORMAL && e.detail != XCB_NOTIFY_DETAIL_INFERIOR))
+            if (auto const& e = event_as<xcb_enter_notify_event_t>(event);
+                e.event == conn_.root() || (e.mode == XCB_NOTIFY_MODE_NORMAL && e.detail != XCB_NOTIFY_DETAIL_INFERIOR))
                 state_.hover(e.event, e.root_x, e.root_y);
             break;
         case XCB_MOTION_NOTIFY:
@@ -174,7 +169,7 @@ void WindowManager::handle_event(xcb_generic_event_t const& event)
             break;
         }
         case XCB_SELECTION_CLEAR:
-            if (event_as<xcb_selection_clear_event_t>(event).selection == ewmh_.atoms.wm_s0)
+            if (event_as<xcb_selection_clear_event_t>(event).selection == conn_.atoms.wm_s0)
             {
                 LWM_LOG_INFO("Stopping: WM_S0 ownership transferred to another manager");
                 stop_ = RunResult::Exit;
@@ -218,7 +213,7 @@ void WindowManager::manage(WindowObservation const& observed)
         XCB_BUTTON_INDEX_ANY,
         XCB_MOD_MASK_ANY
     );
-    xcb_ewmh_set_frame_extents(ewmh_.get(), window, 0, 0, 0, 0);
+    xcb_ewmh_set_frame_extents(conn_.ewmh(), window, 0, 0, 0, 0);
 }
 
 // Pointer and keyboard
@@ -232,7 +227,7 @@ void WindowManager::handle_motion_notify(xcb_motion_notify_event_t const& e)
     }
     // Root motion names the child under the pointer. Moving within a managed
     // window re-establishes focus after another window took it.
-    xcb_window_t under = e.event == conn_.screen()->root && e.child != XCB_NONE ? e.child : e.event;
+    xcb_window_t under = e.event == conn_.root() && e.child != XCB_NONE ? e.child : e.event;
     if (!state_.find(under))
     {
         auto hit = state_.split_at(e.root_x, e.root_y);
@@ -247,7 +242,7 @@ void WindowManager::handle_motion_notify(xcb_motion_notify_event_t const& e)
 // root grabs installed by grab_buttons().
 void WindowManager::handle_button_press(xcb_button_press_event_t const& e)
 {
-    xcb_window_t root = conn_.screen()->root;
+    xcb_window_t root = conn_.root();
     bool from_window_grab = e.event != root;
     xcb_window_t target = from_window_grab ? e.event : e.child;
     auto [consumed, interaction, action, subject] = state_.press(target, e.root_x, e.root_y, e.detail, e.state, e.time);
@@ -284,7 +279,7 @@ void WindowManager::begin_interaction(State::Interaction const& interaction, int
         xcb_grab_pointer(
             conn_.get(),
             0,
-            conn_.screen()->root,
+            conn_.root(),
             XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_BUTTON_RELEASE,
             XCB_GRAB_MODE_ASYNC,
             XCB_GRAB_MODE_ASYNC,
@@ -301,7 +296,7 @@ void WindowManager::begin_interaction(State::Interaction const& interaction, int
 
 xcb_cursor_t WindowManager::split_cursor(State::SplitHit const& split) const
 {
-    return split.hit.direction == SplitDirection::Horizontal ? cursor_resize_h_ : cursor_resize_v_;
+    return split.split.horizontal() ? cursor_resize_h_ : cursor_resize_v_;
 }
 
 void WindowManager::handle_key_press(xcb_key_press_event_t const& e)
@@ -326,18 +321,18 @@ void WindowManager::handle_key_press(xcb_key_press_event_t const& e)
 void WindowManager::answer_property(xcb_window_t window, xcb_atom_t property)
 {
     outputs_.at(window).properties.erase(property);
-    owed_.republish = true;
+    published_revision_.reset();
 }
 
 void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
 {
-    auto* ewmh = ewmh_.get();
+    auto* ewmh = conn_.ewmh();
     auto const* client = state_.find(e.window);
     auto const& data = e.data.data32;
-    if (e.type == ewmh_.atoms.lwm_command && e.window == wm_window_)
+    if (e.type == conn_.atoms.lwm_command && e.window == wm_window_)
         handle_command(data[0]);
     // Only managed windows can be closed; LWM's own windows are never targets.
-    else if (e.type == ewmh->_NET_CLOSE_WINDOW && (client || state_.find_fixture(e.window)))
+    else if (e.type == ewmh->_NET_CLOSE_WINDOW && state_.manages(e.window))
         close_window(e.window);
     else if (e.type == ewmh->_NET_WM_FULLSCREEN_MONITORS && client)
     {
@@ -349,11 +344,11 @@ void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
     {
         answer_property(e.window, e.type);
         if (data[0] <= XCB_EWMH_WM_STATE_TOGGLE)
-            state_.request_states(e.window, static_cast<StateChange>(data[0]), ewmh_.states({ data + 1, 2 }));
+            state_.request_states(e.window, static_cast<StateChange>(data[0]), conn_.states({ data + 1, 2 }));
     }
     // WM_CHANGE_STATE is answered with the WM_STATE State decides.
-    else if (e.type == ewmh_.atoms.wm_change_state && (client || state_.find_fixture(e.window)))
-        answer_property(e.window, ewmh_.atoms.wm_state);
+    else if (e.type == conn_.atoms.wm_change_state && state_.manages(e.window))
+        answer_property(e.window, conn_.atoms.wm_state);
     else if (e.type == ewmh->_NET_CURRENT_DESKTOP)
     {
         LWM_LOG_DEBUG("_NET_CURRENT_DESKTOP request: desktop={}", data[0]);
@@ -374,12 +369,18 @@ void WindowManager::handle_client_message(xcb_client_message_event_t const& e)
         state_.request_desktop(e.window, data[0]);
     }
     else if (e.type == ewmh->_NET_REQUEST_FRAME_EXTENTS)
-        xcb_ewmh_set_frame_extents(ewmh_.get(), e.window, 0, 0, 0, 0);
+        xcb_ewmh_set_frame_extents(conn_.ewmh(), e.window, 0, 0, 0, 0);
     else if (e.type == ewmh->_NET_MOVERESIZE_WINDOW && client)
     {
         // ConfigureWindow's geometry bits, eight bits higher.
         owed_.configure = e.window;
-        auto request = geometry_request(data[0] >> 8, static_cast<int32_t>(data[1]), static_cast<int32_t>(data[2]), data[3], data[4]);
+        auto request = geometry_request(
+            data[0] >> 8,
+            static_cast<int32_t>(data[1]),
+            static_cast<int32_t>(data[2]),
+            data[3],
+            data[4]
+        );
         state_.moveresize_request(e.window, request);
     }
     else if (e.type == ewmh->_NET_WM_MOVERESIZE)
@@ -405,10 +406,15 @@ void WindowManager::handle_wm_moveresize(xcb_client_message_event_t const& e)
     if (direction > XCB_EWMH_WM_MOVERESIZE_MOVE || e.data.data32[3] > 255)
         return;
     using Edge = floating::ResizeEdge;
-    static constexpr Edge edges[] = { Edge::Top | Edge::Left,     Edge::Top,    Edge::Top | Edge::Right,
-                                      Edge::Right,                Edge::Bottom | Edge::Right,
-                                      Edge::Bottom,               Edge::Bottom | Edge::Left,
-                                      Edge::Left,                 Edge::None };
+    static constexpr Edge edges[] = { Edge::Top | Edge::Left,
+                                      Edge::Top,
+                                      Edge::Top | Edge::Right,
+                                      Edge::Right,
+                                      Edge::Bottom | Edge::Right,
+                                      Edge::Bottom,
+                                      Edge::Bottom | Edge::Left,
+                                      Edge::Left,
+                                      Edge::None };
     if (auto interaction = state_.moveresize(e.window, edges[direction]))
         begin_interaction(
             *interaction,

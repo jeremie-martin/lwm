@@ -23,12 +23,11 @@ struct WindowMatcher
     std::optional<std::regex> title_regex;
 
     bool empty() const { return !class_regex && !instance_regex && !title_regex; }
-    bool matches(Client const& client) const { return matches(client.wm_class, client.wm_class_name, client.name); }
-    bool matches(std::string const& wm_class, std::string const& instance, std::string const& title) const
+    bool matches(WindowProperties const& window) const
     {
-        return (!class_regex || std::regex_match(wm_class, *class_regex))
-            && (!instance_regex || std::regex_match(instance, *instance_regex))
-            && (!title_regex || std::regex_match(title, *title_regex));
+        return (!class_regex || std::regex_match(window.wm_class, *class_regex))
+            && (!instance_regex || std::regex_match(window.wm_class_name, *instance_regex))
+            && (!title_regex || std::regex_match(window.name, *title_regex));
     }
 };
 
@@ -39,6 +38,12 @@ struct WindowRuleConfig
     std::optional<WindowType> type;
     std::optional<bool> transient;
     RuleActions actions;
+
+    bool matches(Client const& client) const
+    {
+        return match.matches(client) && type.value_or(client.type) == client.type
+            && transient.value_or(client.transient_for != XCB_NONE) == (client.transient_for != XCB_NONE);
+    }
 };
 
 // Num Lock and Caps Lock never affect bindings: matching strips them, and

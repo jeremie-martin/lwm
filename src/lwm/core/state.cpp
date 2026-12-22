@@ -83,23 +83,19 @@ Client& State::edit(xcb_window_t id)
 
 uint64_t State::register_window(xcb_window_t id)
 {
-    assert(id != XCB_NONE && !find(id) && !find_fixture(id));
+    assert(id != XCB_NONE && !manages(id));
     return next_order_++;
 }
 
 void State::insert(Client client)
 {
-    client.order = register_window(client.id);
-    client.mru_order = 0;
-    if (client.fullscreen())
-        client.fullscreen_claim = next_claim_++;
+    assert(!manages(client.id));
     assert(client.monitor < monitors_.size() && client.workspace < monitors_[client.monitor].workspaces.size());
-    assert(client.order < next_order_);
     mutated();
-    auto [it, inserted] = clients_.emplace(client.id, std::move(client));
-    assert(inserted);
-    if (it->second.tiled())
-        attach(it->second);
+    next_order_ = std::max(next_order_, client.order + 1);
+    auto const& inserted = clients_.emplace(client.id, std::move(client)).first->second;
+    if (inserted.tiled())
+        attach(inserted);
 }
 
 void State::insert_fixture(xcb_window_t id, WindowRole role, DockStrut strut)
@@ -603,33 +599,12 @@ void State::maximize(xcb_window_t id, bool horizontal, bool vertical)
     assign(client.maximized_vert, vertical && !client.fullscreen());
 }
 
-void State::modal(xcb_window_t id, bool enabled) { assign(clients_.at(id).modal, enabled); }
-
-void State::layer(xcb_window_t id, LayerHint hint) { assign(clients_.at(id).preferences.layer, hint); }
-
-void State::skip_taskbar(xcb_window_t id, bool enabled) { assign(clients_.at(id).preferences.skip_taskbar, enabled); }
-
-void State::skip_pager(xcb_window_t id, bool enabled) { assign(clients_.at(id).preferences.skip_pager, enabled); }
-
 // The active window already has the user's attention.
 void State::urgency(xcb_window_t id, bool Urgency::* source, bool enabled)
 {
     if (enabled && id == active_window_)
         return;
     assign(clients_.at(id).urgency.*source, enabled);
-}
-
-void State::fullscreen_monitors(xcb_window_t id, std::optional<FullscreenMonitors> value)
-{
-    assign(clients_.at(id).fullscreen_monitors, value);
-}
-
-// Metadata
-
-void State::focus_hints(xcb_window_t id, bool input, bool take_focus)
-{
-    assign(clients_.at(id).accepts_input, input);
-    assign(clients_.at(id).supports_take_focus, take_focus);
 }
 
 // Workspaces and monitors
@@ -678,30 +653,30 @@ void State::layout(size_t monitor, LayoutStrategy strategy)
     assign(monitors_.at(monitor).current().layout_strategy, strategy);
 }
 
-void State::ratio(size_t monitor, SplitAddress address, double value)
+void State::ratio(size_t monitor, uint32_t split, double value)
 {
     // Zero is outside the configured bounds, so insertion always counts.
-    assign(monitors_.at(monitor).current().split_ratios[address], config_.layout.clamp_ratio(value));
+    assign(monitors_.at(monitor).current().split_ratios[split], config_.layout.clamp_ratio(value));
 }
 
 bool State::set_ratio(double value)
 {
     if (!config_.layout.accepts_ratio(value))
         return false;
-    ratio(focused_monitor_, SplitAddress{ 0 }, value);
+    ratio(focused_monitor_, 0, value);
     return true;
 }
 
 void State::adjust_ratio(double delta)
 {
-    double current = monitors_[focused_monitor_].current().ratio({ 0 }, config_.layout.default_ratio);
+    double current = monitors_[focused_monitor_].current().ratio(0, config_.layout.default_ratio);
     if (double adjusted = config_.layout.clamp_ratio(current + delta); adjusted != current)
-        ratio(focused_monitor_, SplitAddress{ 0 }, adjusted);
+        ratio(focused_monitor_, 0, adjusted);
 }
 
 void State::reset_ratios(size_t monitor)
 {
-    assign(monitors_.at(monitor).current().split_ratios, SplitRatioMap{ });
+    assign(monitors_.at(monitor).current().split_ratios, std::map<uint32_t, double>{ });
 }
 
 // Configuration
@@ -728,21 +703,13 @@ void State::replace_topology(Topology topology)
         rebind(true);
 }
 
-// Each monitor reserves the deepest projection of any dock on each edge.
 Geometry State::working_area(Monitor const& monitor) const
 {
-    Strut strut;
-    for (auto const& [id, fixture] : fixtures_)
-    {
-        if (fixture.role != WindowRole::Dock)
-            continue;
-        auto projected = monitor_strut(fixture.strut, topology_.screen, monitor.geometry);
-        strut.left = std::max(strut.left, projected.left);
-        strut.right = std::max(strut.right, projected.right);
-        strut.top = std::max(strut.top, projected.top);
-        strut.bottom = std::max(strut.bottom, projected.bottom);
-    }
-    return lwm::working_area(monitor.geometry, strut);
+    std::vector<DockStrut> docks;
+    for (auto const& fixture : fixtures_ | std::views::values)
+        if (fixture.role == WindowRole::Dock)
+            docks.push_back(fixture.strut);
+    return lwm::working_area(monitor.geometry, topology_.screen, docks);
 }
 
 void State::rebind(bool heads_changed)
@@ -764,7 +731,7 @@ void State::rebind(bool heads_changed)
     // Reload and restart reconcile inactive ratios even on the unchanged path.
     for (auto& monitor : monitors_)
         for (auto& workspace : monitor.workspaces)
-            for (auto& [address, ratio] : workspace.split_ratios)
+            for (auto& ratio : workspace.split_ratios | std::views::values)
                 assign(ratio, config_.layout.clamp_ratio(ratio));
     if (!topology_changed
         && std::ranges::all_of(monitors_, [count](auto const& m) { return m.workspaces.size() == count; }))
@@ -775,18 +742,10 @@ void State::rebind(bool heads_changed)
     if (topology_changed)
     {
         LWM_LOG_INFO("Monitor topology changed: count={} -> {}", monitors_.size(), monitors.size());
-        for (size_t i = 0; i < monitors.size(); ++i)
+        for (auto const& [i, monitor] : monitors | std::views::enumerate)
         {
-            auto const& m = monitors[i];
-            LWM_LOG_INFO(
-                "Monitor: index={} name={} x={} y={} width={} height={}",
-                i,
-                m.name,
-                m.geometry.x,
-                m.geometry.y,
-                m.geometry.width,
-                m.geometry.height
-            );
+            auto [x, y, width, height] = monitor.geometry;
+            LWM_LOG_INFO("Monitor: index={} name={} x={} y={} width={} height={}", i, monitor.name, x, y, width, height);
         }
     }
     std::vector<std::optional<size_t>> destinations(monitors_.size());

@@ -151,7 +151,7 @@ int main(int argc, char** argv)
         lwm::test::add(state, 1);
         state.focus(1);
         // Deliberately validate before completion repairs newly ineligible focus.
-        state.focus_hints(1, false, false);
+        lwm::test::focus_hints(state, 1, false, false);
         LWM_ASSERT_INVARIANTS(state);
         return 14;
     }

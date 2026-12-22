@@ -132,7 +132,7 @@ strategy = "not-a-strategy"
 )");
 
     REQUIRE_FALSE(loaded.has_value());
-    REQUIRE(loaded.error().find("[layout].strategy") != std::string::npos);
+    REQUIRE(loaded.error().find("[layout]: unknown strategy") != std::string::npos);
 }
 
 TEST_CASE("Config parser rejects unknown keys", "[config]")
@@ -523,10 +523,10 @@ apply = { floating = true }
     REQUIRE(loaded);
     auto const& rule = loaded->rules.front();
     CHECK(rule.type == lwm::WindowType::Dialog);
-    CHECK(rule.match.matches("Firefox", "Navigator", "Video playing"));
-    CHECK_FALSE(rule.match.matches("MyFirefox", "Navigator", "Video playing"));
-    CHECK_FALSE(rule.match.matches("Firefox", "navigator", "Video playing"));
-    CHECK_FALSE(rule.match.matches("Firefox", "Navigator", "Music playing"));
+    CHECK(rule.match.matches({ .name = "Video playing", .wm_class = "Firefox", .wm_class_name = "Navigator" }));
+    CHECK_FALSE(rule.match.matches({ .name = "Video playing", .wm_class = "MyFirefox", .wm_class_name = "Navigator" }));
+    CHECK_FALSE(rule.match.matches({ .name = "Video playing", .wm_class = "Firefox", .wm_class_name = "navigator" }));
+    CHECK_FALSE(rule.match.matches({ .name = "Music playing", .wm_class = "Firefox", .wm_class_name = "Navigator" }));
     for (std::string field : { "class", "instance", "title" })
         for (std::string pattern : { "", "[invalid" })
         {
@@ -598,7 +598,7 @@ apply = { layer = "normal" }
     CHECK(first.workspace == 2);
     CHECK(first.monitor == std::variant<size_t, std::string>{ std::string("HDMI-1") });
     CHECK(first.layer == LayerHint::Below);
-    CHECK(first.geometry == RuleGeometry{ .position = std::pair<int16_t, int16_t>{ 5, -6 }, .height = 7 });
+    CHECK(first.geometry == GeometryRequest{ .x = 5, .y = -6, .height = 7 });
     // Selecting normal explicitly clears a layer preference.
     CHECK(loaded->rules[1].actions.layer == LayerHint::Normal);
     CHECK(loaded->layout.strategy == LayoutStrategy::MasterStack);
@@ -636,7 +636,7 @@ apply = { geometry = { } }
     CHECK(explicit_false.actions.borderless == false);
     CHECK_FALSE(rules->rules[1].transient.has_value());
     CHECK_FALSE(rules->rules[1].actions.floating.has_value());
-    CHECK(rules->rules[1].actions.geometry == RuleGeometry{ });
+    CHECK(rules->rules[1].actions.geometry == GeometryRequest{ });
     auto half = load_from_string("[[rules]]\napply = { geometry = { x = 5 } }\n");
     REQUIRE_FALSE(half);
     CHECK(half.error().find("must set both x and y") != std::string::npos);

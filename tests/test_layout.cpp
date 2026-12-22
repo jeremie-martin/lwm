@@ -1,4 +1,3 @@
-#include "lwm/core/workarea.hpp"
 #include "lwm/layout/layout.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -9,9 +8,13 @@ namespace {
 struct LayoutFixture
 {
     uint32_t padding = 10;
-    LayoutConfig config;
-    Layout layout() const { return Layout{ padding, config }; }
+    int32_t reach = 8;
+    Arrangement arrange(size_t count, Geometry area, Workspace const& workspace) const
+    {
+        return lwm::arrange(count, area, workspace, padding);
+    }
 };
+using SplitRatioMap = std::map<uint32_t, double>;
 Workspace tiling(LayoutStrategy strategy, SplitRatioMap ratios = { })
 {
     return { .layout_strategy = strategy, .split_ratios = std::move(ratios) };
@@ -23,19 +26,19 @@ TEST_CASE("Layout handles empty, single and monocle workspaces", "[layout]")
     LayoutFixture f;
     Geometry area{ -100, 20, 1000, 500 };
     Geometry content{ -90, 30, 980, 480 };
-    CHECK(f.layout().arrange(0, area, tiling(LayoutStrategy::MasterStack)).empty());
-    CHECK(f.layout().arrange(1, area, tiling(LayoutStrategy::MasterStack)) == std::vector<Geometry>{ content });
-    CHECK(f.layout().arrange(4, area, tiling(LayoutStrategy::Monocle)) == std::vector<Geometry>(4, content));
-    CHECK_FALSE(f.layout().hit_test(1, area, tiling(LayoutStrategy::MasterStack), 400, 250));
-    CHECK_FALSE(f.layout().hit_test(4, area, tiling(LayoutStrategy::Monocle), 400, 250));
-    CHECK(f.layout().drop_target_index(4, area, tiling(LayoutStrategy::Monocle), 400, 250) == 0);
+    CHECK(f.arrange(0, area, tiling(LayoutStrategy::MasterStack)).slots.empty());
+    CHECK(f.arrange(1, area, tiling(LayoutStrategy::MasterStack)).slots == std::vector<Geometry>{ content });
+    CHECK(f.arrange(4, area, tiling(LayoutStrategy::Monocle)).slots == std::vector<Geometry>(4, content));
+    CHECK_FALSE(f.arrange(1, area, tiling(LayoutStrategy::MasterStack)).split_at(400, 250, f.reach));
+    CHECK_FALSE(f.arrange(4, area, tiling(LayoutStrategy::Monocle)).split_at(400, 250, f.reach));
+    CHECK(f.arrange(4, area, tiling(LayoutStrategy::Monocle)).slot_at(400, 250) == 0);
 }
 
 TEST_CASE("Master-stack preserves pixel rounding and resize boundaries", "[layout]")
 {
     LayoutFixture f;
     Geometry area{ 0, 0, 1000, 1000 };
-    auto slots = f.layout().arrange(4, area, tiling(LayoutStrategy::MasterStack));
+    auto slots = f.arrange(4, area, tiling(LayoutStrategy::MasterStack)).slots;
     REQUIRE(slots == std::vector<Geometry>{
         {10, 10, 485, 980}, {505, 10, 485, 323},
         {505, 343, 485, 318}, {505, 671, 485, 319}});
@@ -43,22 +46,22 @@ TEST_CASE("Master-stack preserves pixel rounding and resize boundaries", "[layou
     {
         auto g = slots[i];
         CHECK(
-            f.layout().drop_target_index(4, area, tiling(LayoutStrategy::MasterStack), g.x + g.width / 2, g.y + g.height / 2)
+            f.arrange(4, area, tiling(LayoutStrategy::MasterStack)).slot_at(g.x + g.width / 2, g.y + g.height / 2)
             == i
         );
     }
-    auto master = f.layout().hit_test(4, area, tiling(LayoutStrategy::MasterStack), 500, 250);
+    auto master = f.arrange(4, area, tiling(LayoutStrategy::MasterStack)).split_at(500, 250, f.reach);
     REQUIRE(master);
-    CHECK(master->address == SplitAddress{ 0 });
-    CHECK(master->direction == SplitDirection::Horizontal);
-    CHECK(master->available_extent == 970);
-    auto stack = f.layout().hit_test(4, area, tiling(LayoutStrategy::MasterStack), 750, 339);
+    CHECK(master->index == 0);
+    CHECK(master->horizontal());
+    CHECK(master->extent == 970);
+    auto stack = f.arrange(4, area, tiling(LayoutStrategy::MasterStack)).split_at(750, 339, f.reach);
     REQUIRE(stack);
-    CHECK(stack->address == SplitAddress{ 1 });
-    CHECK(stack->direction == SplitDirection::Vertical);
+    CHECK(stack->index == 1);
+    CHECK_FALSE(stack->horizontal());
     CHECK_THAT(stack->ratio, Catch::Matchers::WithinAbs(1.0 / 3, 1e-12));
-    CHECK_FALSE(f.layout().hit_test(4, area, tiling(LayoutStrategy::MasterStack), 100, 250));
-    CHECK_FALSE(f.layout().hit_test(4, area, tiling(LayoutStrategy::MasterStack), 500, -20));
+    CHECK_FALSE(f.arrange(4, area, tiling(LayoutStrategy::MasterStack)).split_at(100, 250, f.reach));
+    CHECK_FALSE(f.arrange(4, area, tiling(LayoutStrategy::MasterStack)).split_at(500, -20, f.reach));
 }
 
 TEST_CASE("Saved ratios affect arrangement and hit testing consistently", "[layout]")
@@ -66,18 +69,18 @@ TEST_CASE("Saved ratios affect arrangement and hit testing consistently", "[layo
     LayoutFixture f;
     Geometry area{ 0, 0, 1000, 1000 };
     SplitRatioMap ratios{
-        { SplitAddress{ 0 }, 0.7 },
-        { SplitAddress{ 1 }, 0.3 }
+        { 0, 0.7 },
+        { 1, 0.3 }
     };
-    auto slots = f.layout().arrange(4, area, tiling(LayoutStrategy::MasterStack, ratios));
+    auto slots = f.arrange(4, area, tiling(LayoutStrategy::MasterStack, ratios)).slots;
     CHECK(slots[0].width == 679);
     CHECK(slots[1].height == 291);
-    auto hit = f.layout().hit_test(4, area, tiling(LayoutStrategy::MasterStack, ratios), 800, 307);
+    auto hit = f.arrange(4, area, tiling(LayoutStrategy::MasterStack, ratios)).split_at(800, 307, f.reach);
     REQUIRE(hit);
-    CHECK(hit->address == SplitAddress{ 1 });
+    CHECK(hit->index == 1);
     CHECK(hit->ratio == 0.3);
     // The first stack split keeps its identity when a window is added.
-    auto more = f.layout().arrange(5, area, tiling(LayoutStrategy::MasterStack, ratios));
+    auto more = f.arrange(5, area, tiling(LayoutStrategy::MasterStack, ratios)).slots;
     CHECK(more[1] == slots[1]);
 }
 
@@ -85,19 +88,19 @@ TEST_CASE("Large layouts have distinct resizable splits beyond the old path limi
 {
     LayoutFixture f;
     f.padding = 0;
-    f.config.resize_grab_threshold = 0;
+    f.reach = 0;
     for (size_t count : { 34, 65, 258, 1000 })
     {
         CAPTURE(count);
         Geometry area{ 0, 0, 1000, 30000 };
-        auto slots = f.layout().arrange(count, area, tiling(LayoutStrategy::MasterStack));
+        auto slots = f.arrange(count, area, tiling(LayoutStrategy::MasterStack)).slots;
         REQUIRE(slots.size() == count);
         for (size_t i = 1; i + 1 < count; ++i)
         {
             auto hit =
-                f.layout().hit_test(count, area, tiling(LayoutStrategy::MasterStack), 750, slots[i].y + slots[i].height);
+                f.arrange(count, area, tiling(LayoutStrategy::MasterStack)).split_at(750, slots[i].y + slots[i].height, f.reach);
             REQUIRE(hit);
-            REQUIRE(hit->address.index == i);
+            REQUIRE(hit->index == i);
             REQUIRE(slots[i].height > 0);
         }
         CHECK(slots.back().y + slots.back().height == 30000);
@@ -107,7 +110,7 @@ TEST_CASE("Large layouts have distinct resizable splits beyond the old path limi
 TEST_CASE("Tiny workareas preserve nonzero window sizes", "[layout]")
 {
     LayoutFixture f;
-    auto slots = f.layout().arrange(40, { 0, 0, 1, 1 }, tiling(LayoutStrategy::MasterStack));
+    auto slots = f.arrange(40, { 0, 0, 1, 1 }, tiling(LayoutStrategy::MasterStack)).slots;
     REQUIRE(slots.size() == 40);
     for (auto g : slots)
     {
@@ -116,11 +119,11 @@ TEST_CASE("Tiny workareas preserve nonzero window sizes", "[layout]")
     }
 }
 
-TEST_CASE("Extreme padding and dock struts saturate instead of wrapping", "[layout][bounds]")
+TEST_CASE("Extreme padding saturates instead of wrapping", "[layout][bounds]")
 {
     LayoutFixture f;
     f.padding = 65535;
-    auto slots = f.layout().arrange(3, { 100, 100, 1000, 1000 }, tiling(LayoutStrategy::MasterStack));
+    auto slots = f.arrange(3, { 100, 100, 1000, 1000 }, tiling(LayoutStrategy::MasterStack)).slots;
     REQUIRE(slots.size() == 3);
     for (auto g : slots)
     {
@@ -129,5 +132,4 @@ TEST_CASE("Extreme padding and dock struts saturate instead of wrapping", "[layo
         CHECK(g.width == 1);
         CHECK(g.height == 1);
     }
-    CHECK(working_area({ 0, 0, 1000, 800 }, { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX }) == Geometry{ 0, 0, 1, 1 });
 }

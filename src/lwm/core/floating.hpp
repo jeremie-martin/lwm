@@ -22,11 +22,13 @@ constexpr ResizeEdge operator|(ResizeEdge a, ResizeEdge b)
 // No edges means move. Resizing keeps the opposite edge fixed, within X11 limits.
 Geometry drag_geometry(Geometry start, int32_t dx, int32_t dy, ResizeEdge edges);
 
+// Center on the parent when there is one, otherwise on the area; stay inside the area.
 Geometry place_floating(Geometry area, uint16_t width, uint16_t height, std::optional<Geometry> parent);
 
 // Derive maximized presentation without overwriting normal placement.
 Geometry presentation_geometry(Geometry normal, Geometry area, bool horizontal, bool vertical);
 
+// Move a rectangle inside the area; one larger than the area keeps the area's origin.
 Geometry clamp_to_area(Geometry area, Geometry geometry);
 // Keep geometry that overlaps area; center geometry lying entirely outside it,
 // such as an off-screen or other-monitor rectangle that was never laid out here.

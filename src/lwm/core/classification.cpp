@@ -35,7 +35,7 @@ WindowClassification classify_window_type(WindowType type, bool is_transient)
 namespace {
 WindowClassification defaults(Client const& client)
 {
-    return classify_window_type(client.ewmh_type, client.transient_for != XCB_NONE);
+    return classify_window_type(client.type, client.transient_for != XCB_NONE);
 }
 }
 

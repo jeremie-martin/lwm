@@ -30,7 +30,7 @@ TEST_CASE("Model validation rejects focus that completion must repair", "[invari
     add(state, 1);
     state.focus(1);
     REQUIRE_FALSE(invariants::validate(state));
-    SECTION("No input protocol") { state.focus_hints(1, false, false); }
+    SECTION("No input protocol") { test::focus_hints(state, 1, false, false); }
     SECTION("Suppressed by fullscreen")
     {
         add(state, 2);
@@ -150,11 +150,11 @@ TEST_CASE("Generated State operation sequences preserve model invariants", "[inv
                 trace.push_back("stash");
                 break;
             case 15:
-                state.window_type(window, pick(2) ? WindowType::Dialog : WindowType::Normal);
+                test::window_type(state, window, pick(2) ? WindowType::Dialog : WindowType::Normal);
                 trace.push_back("type");
                 break;
             case 16:
-                state.transient(window, pick(2) ? windows[pick(windows.size())] : XCB_NONE);
+                test::transient(state, window, pick(2) ? windows[pick(windows.size())] : XCB_NONE);
                 trace.push_back("transient");
                 break;
             case 17:

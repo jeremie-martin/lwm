@@ -3,7 +3,6 @@
 #include "lwm/config/config.hpp"
 #include "lwm/core/command.hpp"
 #include "lwm/core/connection.hpp"
-#include "lwm/core/ewmh.hpp"
 #include "lwm/core/state.hpp"
 #include <deque>
 #include <expected>
@@ -63,7 +62,6 @@ private:
     };
 
     Connection conn_;
-    Ewmh ewmh_;
     State state_;
     std::unordered_map<xcb_window_t, Output> outputs_;
     std::string config_path_;
@@ -71,16 +69,16 @@ private:
 
     // Each event completes before the next dispatch. One request can require
     // both a property and a geometry answer even if State refused it.
+    // An owed property is one forgotten from its output.
     struct Obligations
     {
         xcb_window_t configure = XCB_NONE;
         xcb_window_t withdrawn = XCB_NONE;
         bool restack = false;
-        bool republish = false;
     };
     Obligations owed_;
     bool monitors_dirty_ = false;
-    uint64_t published_revision_ = UINT64_MAX;
+    std::optional<uint64_t> published_revision_; ///< Reset when a completion must republish without a mutation
 
     // Events read during synchronous requests, dispatched in order by the event loop.
     std::deque<xcb_generic_event_t> deferred_events_;

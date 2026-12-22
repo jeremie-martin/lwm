@@ -28,9 +28,9 @@ Paths are relative to `src/`.
 | Layout projection and floating geometry | `lwm/core/geometry.cpp`, `floating.*`, `lwm/layout/` |
 | Pointer interactions | `lwm/core/drag.cpp` |
 | Named scratchpads and the pool | `lwm/core/scratchpad.cpp` |
-| Pure derivations used by the model | `classification.*`, `stacking.*`, `window_rules.*`, `workarea.*` |
+| Pure derivations used by the model | `classification.*`, `stacking.*`, `workarea.*` |
 | Command grammar and actions | `action.hpp`, `command.*` |
-| X connection, EWMH resources, property reads | `xconnection.hpp`, `connection.*`, `ewmh.*`, `xproperty.hpp` |
+| X connection, atoms and their conversions, property reads | `xconnection.hpp`, `connection.*`, `xproperty.hpp` |
 | Logging, snapshot codec, invariants | `log.*`, `restart.*`, `invariants.hpp` |
 | Event loop, setup, startup scan, topology discovery, reload, processes, release | `lwm/wm.cpp` |
 | Window observation (pipelined X reads) | `lwm/wm_observe.cpp` |
@@ -52,8 +52,10 @@ everything the model needs:
   `WindowState` values, ConfigureRequest and `_NET_MOVERESIZE_WINDOW` as a
   `GeometryRequest`, activation as its source and timestamp with the active client's
   `_NET_WM_USER_TIME`, which `State` uses only when an application request competes.
-- Property changes arrive as new values (`title`, `window_class`, `window_type`,
-  `transient`, `size_hints`, `focus_hints`, `hint_urgency`, `reserve`).
+- A client's application properties are one value, `WindowProperties`, shared by the
+  observation and the `Client`. A change arrives as the whole new value; `describe()`
+  compares it with the old one and derives every consequence. Size hints, the urgency
+  hint and dock reservations, which the client does not retain, arrive on their own.
 - Topology arrives as a `Topology`: RandR monitor names and rectangles in server
   order, and the screen extent. `State` numbers monitors left to right and keeps the
   server order as the head indices of `_NET_WM_FULLSCREEN_MONITORS`.
@@ -67,7 +69,7 @@ everything the model needs:
 Observation is pipelined. `observe()` checks attributes, subscribes every manageable
 window before reading identity, then lets `State::role()` choose the remaining reads.
 Each stage costs a fixed number of round trips
-per batch. Property notifications use the same decoders. No X-reading callback enters
+per batch. One decoder per property serves admission and notifications. No X-reading callback enters
 the model, and the shell does not retain a role alongside the observation.
 A restart installs the predecessor's snapshot with `State::restore()` before the
 scan, so the registry itself answers which windows already have a role.
@@ -206,11 +208,11 @@ Placement shares one implementation for initial placement and later size-hint
 updates. A transient with a managed parent joins the parent's workspace in either
 mode, as a later `WM_TRANSIENT_FOR` change would. Floating initial placement centers
 on the parent or workarea unless an accepted position hint places it; later size-only
-updates keep the chosen origin. Rules override hint placement. During batch adoption,
-centering is an unresolved frame size and parent anchor until every client's placement
-and rule effects are established; it is never stored in the live client or snapshot.
+updates keep the chosen origin. Rules override hint placement. `place()` reports
+whether neither a hint nor a rule chose a position; batch adoption centers those frames
+only once every client's placement and rule effects are established.
 
-Metadata updates resolve classification defaults, parent placement, changed rule
+Metadata changes resolve classification defaults, parent placement, changed rule
 actions and pending scratchpad claims. Each client retains its matched actions for
 comparison with the new match; pending claims take precedence. Reload reapplies
 matching actions without claiming pending launches.

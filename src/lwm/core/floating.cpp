@@ -3,74 +3,56 @@
 
 namespace lwm::floating {
 
-namespace {
-
-Geometry clamp_geometry(Geometry area, Geometry geometry, int32_t target_x, int32_t target_y)
-{
-    // A rectangle larger than the area keeps the area's origin.
-    auto fit = [](int32_t target, int32_t start, int32_t room)
-    { return std::clamp(target, start, start + std::max(room, 0)); };
-    geometry.x = geometry_coordinate(fit(target_x, area.x, area.width - geometry.width));
-    geometry.y = geometry_coordinate(fit(target_y, area.y, area.height - geometry.height));
-    return geometry;
-}
-
-} // namespace
-
 Geometry drag_geometry(Geometry start, int32_t dx, int32_t dy, ResizeEdge edges)
 {
     if (edges == ResizeEdge::None)
-        return { geometry_coordinate(static_cast<int64_t>(start.x) + dx),
-                 geometry_coordinate(static_cast<int64_t>(start.y) + dy),
+        return { geometry_coordinate(int64_t{ start.x } + dx),
+                 geometry_coordinate(int64_t{ start.y } + dy),
                  start.width,
                  start.height };
     auto has = [edges](ResizeEdge edge) { return (static_cast<uint8_t>(edges) & static_cast<uint8_t>(edge)) != 0; };
-    auto resize_axis = [](int16_t& origin, uint16_t& extent, int32_t delta, bool leading, bool trailing)
+    auto resize_axis = [](int16_t& origin, uint16_t& extent, int64_t delta, bool leading, bool trailing)
     {
         if (leading)
         {
-            int64_t far_edge = static_cast<int64_t>(origin) + extent;
+            int64_t far_edge = int64_t{ origin } + extent;
             // Bound the moving edge by both wire ranges and the fixed opposite edge.
             int64_t lower = std::max<int64_t>(-32768, far_edge - 65535);
             int64_t upper = std::min<int64_t>(32767, far_edge - 1);
-            origin = static_cast<int16_t>(std::clamp<int64_t>(static_cast<int64_t>(origin) + delta, lower, upper));
+            origin = static_cast<int16_t>(std::clamp(origin + delta, lower, upper));
             extent = static_cast<uint16_t>(far_edge - origin);
         }
         else if (trailing)
-            extent = geometry_extent(static_cast<int64_t>(extent) + delta);
+            extent = geometry_extent(extent + delta);
     };
     resize_axis(start.x, start.width, dx, has(ResizeEdge::Left), has(ResizeEdge::Right));
     resize_axis(start.y, start.height, dy, has(ResizeEdge::Top), has(ResizeEdge::Bottom));
     return start;
 }
 
-// Center on the parent when there is one, otherwise on the area; stay inside the area.
+Geometry clamp_to_area(Geometry area, Geometry geometry)
+{
+    auto fit = [](int32_t target, int32_t start, int32_t room)
+    { return geometry_coordinate(std::clamp(target, start, start + std::max(room, 0))); };
+    geometry.x = fit(geometry.x, area.x, area.width - geometry.width);
+    geometry.y = fit(geometry.y, area.y, area.height - geometry.height);
+    return geometry;
+}
+
 Geometry place_floating(Geometry area, uint16_t width, uint16_t height, std::optional<Geometry> parent)
 {
     auto const& anchor = parent ? *parent : area;
-    int32_t target_x = anchor.x + (static_cast<int32_t>(anchor.width) - static_cast<int32_t>(width)) / 2;
-    int32_t target_y = anchor.y + (static_cast<int32_t>(anchor.height) - static_cast<int32_t>(height)) / 2;
-    return clamp_geometry(area, Geometry{ 0, 0, width, height }, target_x, target_y);
+    auto x = geometry_coordinate(anchor.x + (anchor.width - width) / 2);
+    auto y = geometry_coordinate(anchor.y + (anchor.height - height) / 2);
+    return clamp_to_area(area, { x, y, width, height });
 }
 
 Geometry presentation_geometry(Geometry normal, Geometry area, bool horizontal, bool vertical)
 {
-    if (horizontal)
-    {
-        normal.x = area.x;
-        normal.width = area.width;
-    }
-    if (vertical)
-    {
-        normal.y = area.y;
-        normal.height = area.height;
-    }
-    return normal;
-}
-
-Geometry clamp_to_area(Geometry area, Geometry geometry)
-{
-    return clamp_geometry(area, geometry, geometry.x, geometry.y);
+    return { horizontal ? area.x : normal.x,
+             vertical ? area.y : normal.y,
+             horizontal ? area.width : normal.width,
+             vertical ? area.height : normal.height };
 }
 
 Geometry recover_to_area(Geometry area, Geometry geometry)
@@ -85,9 +67,9 @@ Geometry recover_to_area(Geometry area, Geometry geometry)
 
 Geometry translate_to_area(Geometry geometry, Geometry source_area, Geometry target_area)
 {
-    int32_t x = static_cast<int32_t>(target_area.x) + geometry.x - source_area.x;
-    int32_t y = static_cast<int32_t>(target_area.y) + geometry.y - source_area.y;
-    return clamp_geometry(target_area, geometry, x, y);
+    geometry.x = geometry_coordinate(target_area.x + geometry.x - source_area.x);
+    geometry.y = geometry_coordinate(target_area.y + geometry.y - source_area.y);
+    return clamp_to_area(target_area, geometry);
 }
 
 } // namespace lwm::floating

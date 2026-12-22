@@ -13,8 +13,7 @@
 namespace lwm {
 
 WindowManager::WindowManager(Config config, std::string config_path)
-    : ewmh_(conn_)
-    , config_path_(std::move(config_path))
+    : config_path_(std::move(config_path))
 {
     state_.configure(std::move(config));
     claim_screen();
@@ -22,7 +21,7 @@ WindowManager::WindowManager(Config config, std::string config_path)
     create_cursors();
     grab_buttons();
     refresh_topology();
-    ewmh_.advertise(wm_window_);
+    conn_.advertise(wm_window_);
     if (snapshot)
         state_.restore(*snapshot);
     // Every managed client is mapped, so an unmapped one has withdrawn. The pointer
@@ -31,7 +30,7 @@ WindowManager::WindowManager(Config config, std::string config_path)
     std::optional<std::pair<int16_t, int16_t>> pointer;
     auto* c = conn_.get();
     if (!restarted)
-        if (auto query = reply(xcb_query_pointer_reply(c, xcb_query_pointer(c, conn_.screen()->root), nullptr)))
+        if (auto query = reply(xcb_query_pointer_reply(c, xcb_query_pointer(c, conn_.root()), nullptr)))
             pointer = { query->root_x, query->root_y };
     state_.adopt(windows, pointer);
     for (auto const& window : windows) manage(window);
@@ -69,7 +68,7 @@ void WindowManager::set_root_cursor(xcb_cursor_t cursor)
 {
     if (cursor == current_root_cursor_)
         return;
-    xcb_change_window_attributes(conn_.get(), conn_.screen()->root, XCB_CW_CURSOR, &cursor);
+    xcb_change_window_attributes(conn_.get(), conn_.root(), XCB_CW_CURSOR, &cursor);
     current_root_cursor_ = cursor;
 }
 
@@ -77,14 +76,14 @@ void WindowManager::set_root_cursor(xcb_cursor_t cursor)
 // selection is acquired for the supporting window, which also takes IPC requests.
 void WindowManager::claim_screen()
 {
-    wm_window_ = input_window(conn_.get(), conn_.screen()->root);
+    wm_window_ = input_window(conn_.get(), conn_.root());
     // The name identifies LWM to lwmctl from the moment it owns the screen.
-    xcb_ewmh_set_wm_name(ewmh_.get(), wm_window_, command::identity.size(), command::identity.data());
+    xcb_ewmh_set_wm_name(conn_.ewmh(), wm_window_, command::identity.size(), command::identity.data());
     uint32_t values[] = { XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY
                           | XCB_EVENT_MASK_ENTER_WINDOW | XCB_EVENT_MASK_LEAVE_WINDOW | XCB_EVENT_MASK_POINTER_MOTION
                           | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_BUTTON_PRESS
                           | XCB_EVENT_MASK_BUTTON_RELEASE };
-    auto cookie = xcb_change_window_attributes_checked(conn_.get(), conn_.screen()->root, XCB_CW_EVENT_MASK, values);
+    auto cookie = xcb_change_window_attributes_checked(conn_.get(), conn_.root(), XCB_CW_EVENT_MASK, values);
     if (auto* err = xcb_request_check(conn_.get(), cookie))
     {
         free(err);
@@ -92,12 +91,12 @@ void WindowManager::claim_screen()
     }
     xcb_randr_select_input(
         conn_.get(),
-        conn_.screen()->root,
+        conn_.root(),
         XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE | XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE | XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE
     );
     auto owner = [&]
     {
-        auto cookie = xcb_get_selection_owner(conn_.get(), ewmh_.atoms.wm_s0);
+        auto cookie = xcb_get_selection_owner(conn_.get(), conn_.atoms.wm_s0);
         return reply(xcb_get_selection_owner_reply(conn_.get(), cookie, nullptr));
     };
     auto current = owner();
@@ -107,19 +106,19 @@ void WindowManager::claim_screen()
         throw std::runtime_error("Another window manager already owns WM_S0");
     // ICCCM requires a real timestamp to acquire a manager selection and announce it.
     auto time = server_time();
-    xcb_set_selection_owner(conn_.get(), wm_window_, ewmh_.atoms.wm_s0, time);
+    xcb_set_selection_owner(conn_.get(), wm_window_, conn_.atoms.wm_s0, time);
     current = owner();
     if (!current || current->owner != wm_window_)
         throw std::runtime_error("Failed to acquire WM_S0 selection");
-    send_message(conn_.get(), conn_.screen()->root, ewmh_.get()->MANAGER, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
-                 { .data32 = { time, ewmh_.atoms.wm_s0, wm_window_ } });
+    send_message(conn_.get(), conn_.root(), conn_.ewmh()->MANAGER, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
+                 { .data32 = { time, conn_.atoms.wm_s0, wm_window_ } });
 }
 
 // The release is reported too: a drag the press begins must end even when the
 // button comes up before LWM's own pointer grab replaces the passive one.
 void WindowManager::grab_buttons()
 {
-    xcb_window_t root = conn_.screen()->root;
+    xcb_window_t root = conn_.root();
     xcb_ungrab_button(conn_.get(), XCB_BUTTON_INDEX_ANY, root, XCB_MOD_MASK_ANY);
     for (auto [modifier, button] : config().mousebinds | std::views::keys)
         for (uint16_t lock : kIgnoredModifierCombinations)
@@ -140,7 +139,7 @@ void WindowManager::grab_buttons()
 // Root grabs take precedence over any client grab, so bindings need no per-window grabs.
 void WindowManager::grab_keys()
 {
-    xcb_window_t root = conn_.screen()->root;
+    xcb_window_t root = conn_.root();
     xcb_ungrab_key(conn_.get(), XCB_GRAB_ANY, root, XCB_MOD_MASK_ANY);
     for (auto [modifier, keysym] : config().keybinds | std::views::keys)
     {
@@ -159,12 +158,12 @@ void WindowManager::grab_keys()
 void WindowManager::refresh_topology()
 {
     auto* c = conn_.get();
-    auto const* screen = conn_.screen();
-    auto root_cookie = xcb_get_geometry(c, screen->root);
-    auto monitor_cookie = xcb_randr_get_monitors(c, screen->root, true);
+    auto const& initial = *conn_.ewmh()->screens[0];
+    auto root_cookie = xcb_get_geometry(c, conn_.root());
+    auto monitor_cookie = xcb_randr_get_monitors(c, conn_.root(), true);
     auto root = reply(xcb_get_geometry_reply(c, root_cookie, nullptr));
     Topology topology;
-    topology.screen = { 0, 0, root ? root->width : screen->width_in_pixels, root ? root->height : screen->height_in_pixels };
+    topology.screen = { 0, 0, root ? root->width : initial.width_in_pixels, root ? root->height : initial.height_in_pixels };
     auto monitors = reply(xcb_randr_get_monitors_reply(c, monitor_cookie, nullptr));
     if (monitors)
     {
@@ -247,7 +246,7 @@ RunResult WindowManager::run()
         prepare_restart();
     // Releasing SubstructureRedirect before X lets a map that waited on the grab reach
     // the screen, where the next manager adopts it, instead of this one.
-    release_window(conn_.screen()->root);
+    release_window(conn_.root());
     // The round trip also guarantees the server processed a restart's release before exec.
     xcb_ungrab_server(conn_.get());
     conn_.sync();
@@ -270,7 +269,7 @@ void WindowManager::sync_events()
 
 std::vector<xcb_window_t> WindowManager::root_children()
 {
-    auto tree = reply(xcb_query_tree_reply(conn_.get(), xcb_query_tree(conn_.get(), conn_.screen()->root), nullptr));
+    auto tree = reply(xcb_query_tree_reply(conn_.get(), xcb_query_tree(conn_.get(), conn_.root()), nullptr));
     if (!tree)
         return { };
     auto* first = xcb_query_tree_children(tree.get());
@@ -346,15 +345,15 @@ bool WindowManager::launch_program(std::vector<std::string> const& command, std:
 // its connection. See X11.md for close behavior.
 void WindowManager::close_window(xcb_window_t window)
 {
-    if (state_.close(window, supports_protocol(window, ewmh_.atoms.wm_delete_window)))
+    if (state_.close(window, supports_protocol(window, conn_.atoms.wm_delete_window)))
     {
         LWM_LOG_DEBUG("Close: window={:#x}; killing client connection", window);
         xcb_kill_client(conn_.get(), window);
         return;
     }
     // Like WM_TAKE_FOCUS, a client may focus a confirmation child with this time.
-    send_message(conn_.get(), window, ewmh_.get()->WM_PROTOCOLS, XCB_EVENT_MASK_NO_EVENT,
-                 { .data32 = { ewmh_.atoms.wm_delete_window, server_time() } });
+    send_message(conn_.get(), window, conn_.ewmh()->WM_PROTOCOLS, XCB_EVENT_MASK_NO_EVENT,
+                 { .data32 = { conn_.atoms.wm_delete_window, server_time() } });
     LWM_LOG_DEBUG("Close requested: window={:#x} protocol=WM_DELETE_WINDOW", window);
 }
 
@@ -368,7 +367,7 @@ uint32_t WindowManager::server_time()
     auto* c = conn_.get();
     uint32_t const selected = XCB_EVENT_MASK_PROPERTY_CHANGE, unselected = XCB_EVENT_MASK_NO_EVENT;
     xcb_change_window_attributes(c, wm_window_, XCB_CW_EVENT_MASK, &selected);
-    auto marker = xcb_ewmh_set_wm_name(ewmh_.get(), wm_window_, command::identity.size(), command::identity.data());
+    auto marker = xcb_ewmh_set_wm_name(conn_.ewmh(), wm_window_, command::identity.size(), command::identity.data());
     xcb_change_window_attributes(c, wm_window_, XCB_CW_EVENT_MASK, &unselected);
     sync_events();
     // The notification carries the sequence of the write that caused it.

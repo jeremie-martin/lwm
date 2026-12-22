@@ -182,20 +182,20 @@ TEST_CASE("Type and transient updates change only default modes", "[state][mode]
 {
     auto state = test::state();
     add(state, 1);
-    state.transient(1, 99);
+    test::transient(state, 1, 99);
     CHECK(!state.require(1).tiled());
-    state.transient(1, XCB_NONE);
+    test::transient(state, 1, XCB_NONE);
     CHECK(state.require(1).tiled());
     state.floating(1, false);
-    state.window_type(1, WindowType::Dialog);
+    test::window_type(state, 1, WindowType::Dialog);
     CHECK(state.require(1).tiled());
     add(state, 2);
     state.pool_scratchpad(2);
-    state.window_type(2, WindowType::Dialog);
+    test::window_type(state, 2, WindowType::Dialog);
     CHECK(state.require(2).tiled());
     // Runtime conversion into a dock type has no normal default.
     add(state, 3);
-    state.window_type(3, WindowType::Dock);
+    test::window_type(state, 3, WindowType::Dock);
     CHECK(state.require(3).tiled());
 }
 
@@ -227,7 +227,7 @@ TEST_CASE("The most recent fullscreen claim in view owns its monitor", "[state][
     CHECK_FALSE(state.visible(state.require(1)));
     CHECK_FALSE(state.visible(state.require(3)));
     // A direct transient of the owner stays visible.
-    state.transient(4, 2);
+    test::transient(state, 4, 2);
     CHECK(state.visible(state.require(4)));
     // Re-entering fullscreen or restoring a minimized fullscreen client reclaims.
     state.request_fullscreen(1);
@@ -260,8 +260,8 @@ TEST_CASE(
     add_floating(state, 2);
     add_floating(state, 3);
     add_floating(state, 4);
-    state.transient(2, 1);
-    state.transient(3, 2);
+    test::transient(state, 2, 1);
+    test::transient(state, 3, 2);
     state.fullscreen(1, true);
     CHECK(state.visible(state.require(3)));
     CHECK(state.focusable(state.require(3)));
@@ -294,7 +294,7 @@ TEST_CASE(
         state.fullscreen(4, true);
         state.relocate(3, 1, 0).value();
         CHECK_FALSE(state.visible(state.require(3)));
-        state.transient(2, 4);
+        test::transient(state, 2, 4);
         CHECK(state.visible(state.require(3)));
     }
     SECTION("Removing an intermediate parent breaks the exemption")
@@ -304,9 +304,9 @@ TEST_CASE(
     }
     SECTION("Reparenting an intermediate node updates descendants immediately")
     {
-        state.transient(2, 4);
+        test::transient(state, 2, 4);
         CHECK_FALSE(state.visible(state.require(3)));
-        state.transient(4, 1);
+        test::transient(state, 4, 1);
         CHECK(state.visible(state.require(3)));
     }
 }
@@ -316,19 +316,19 @@ TEST_CASE("Fullscreen ancestry terminates on missing parents and cycles", "[stat
     auto state = test::state();
     for (xcb_window_t id : { 1, 2, 3, 4 }) add_floating(state, id);
     state.fullscreen(1, true);
-    state.transient(4, 3);
-    state.transient(3, 2);
-    SECTION("Missing parent") { state.transient(2, 99); }
-    SECTION("Self-link") { state.transient(2, 2); }
-    SECTION("Cycle unrelated to the owner") { state.transient(2, 3); }
+    test::transient(state, 4, 3);
+    test::transient(state, 3, 2);
+    SECTION("Missing parent") { test::transient(state, 2, 99); }
+    SECTION("Self-link") { test::transient(state, 2, 2); }
+    SECTION("Cycle unrelated to the owner") { test::transient(state, 2, 3); }
     CHECK(state.suppressed(state.require(4)));
     state.fullscreen(1, false);
     CHECK_FALSE(state.suppressed(state.require(4)));
     state.fullscreen(1, true);
     // Even a cycle containing the owner grants an exemption when the walk
     // reaches it. Hints remain intact; stacking resolves ordering separately.
-    state.transient(2, 1);
-    state.transient(1, 4);
+    test::transient(state, 2, 1);
+    test::transient(state, 1, 4);
     CHECK_FALSE(state.suppressed(state.require(4)));
     CHECK(state.require(1).transient_for == 4);
 }
@@ -341,7 +341,7 @@ TEST_CASE(
     auto state = test::state();
     constexpr xcb_window_t count = 2048;
     for (xcb_window_t id = 1; id <= count; ++id) add_floating(state, id);
-    for (xcb_window_t id = 2; id <= count; ++id) state.transient(id, id - 1);
+    for (xcb_window_t id = 2; id <= count; ++id) test::transient(state, id, id - 1);
     state.fullscreen(1, true);
     auto revision = state.revision();
     auto projected = state.project();
@@ -350,7 +350,7 @@ TEST_CASE(
     CHECK(state.revision() == revision);
 
     // A long cycle with no route to the owner grants no exemption.
-    state.transient(2, count);
+    test::transient(state, 2, count);
     projected = state.project();
     REQUIRE(projected.size() == count);
     for (auto const& [client, presentation] : projected) CHECK(presentation.has_value() == (client->id == 1));
@@ -473,7 +473,7 @@ TEST_CASE("Geometry derivation does not mutate the domain", "[state]")
     state.normal_geometry(state.require(1));
     state.thaw();
     CHECK(state.revision() == revision);
-    state.title(1, "changed");
+    test::title(state, 1, "changed");
     CHECK(state.revision() > revision);
     // Repeating the current placement or mode is not a mutation.
     state.floating(1, false);
@@ -523,7 +523,7 @@ TEST_CASE("Tile geometry is a current projection independent of publication", "[
     CHECK(state.normal_geometry(state.require(2)) == Geometry{ 500, 0, 500, 400 });
     test::iconic(state, 3, true);
     CHECK(state.normal_geometry(state.require(2)) == Geometry{ 500, 0, 500, 800 });
-    state.ratio(0, SplitAddress{ 0 }, 0.25);
+    state.ratio(0, 0, 0.25);
     CHECK(state.normal_geometry(state.require(2)) == Geometry{ 250, 0, 750, 800 });
     state.insert_fixture(99, WindowRole::Dock, DockStrut{ .top = { 100 } });
     CHECK(state.normal_geometry(state.require(2)) == Geometry{ 250, 100, 750, 700 });
@@ -625,7 +625,7 @@ TEST_CASE("A new window keeps its own size over the obsolete size in its initial
     WindowObservation parent{ .id = 1 };
     WindowObservation dialog{
         .id = 2,
-        .transient_for = 1,
+        .properties = { .transient_for = 1 },
         .geometry = Geometry{ 0, 0, 900, 600 },
         .size_hints = { .width = 1, .height = 1 }
     };
@@ -689,7 +689,7 @@ TEST_CASE("A projection contains every client once with its final visible rectan
     {
         fullscreen = true;
         state.fullscreen(9, true);
-        state.transient(2, 9);
+        test::transient(state, 2, 9);
         state.geometry(2, { 10, 10, 200, 100 });
     }
     state.freeze();
@@ -740,8 +740,8 @@ TEST_CASE("Workareas follow dock reservations and unchanged topology preserves i
 TEST_CASE("Admission derives roles and placement from observations alone", "[state][admission]")
 {
     auto state = test::state(1, 3);
-    WindowObservation dock{ .id = 1, .type = WindowType::Dock, .strut = { .top = { 30 } } };
-    WindowObservation popup{ .id = 2, .type = WindowType::Tooltip };
+    WindowObservation dock{ .id = 1, .properties = { .type = WindowType::Dock }, .strut = { .top = { 30 } } };
+    WindowObservation popup{ .id = 2, .properties = { .type = WindowType::Tooltip } };
     state.admit(dock);
     state.admit(popup);
     REQUIRE(state.find_fixture(1));
@@ -757,8 +757,8 @@ TEST_CASE("Admission derives roles and placement from observations alone", "[sta
     // A transient joins its managed parent's workspace in every mode, as a
     // later WM_TRANSIENT_FOR change would.
     test::configure(state, [](Config& config) { config.rules.push_back({ .transient = true, .actions = { .floating = false } }); });
-    WindowObservation tiled_child{ .id = 4, .transient_for = 3 };
-    WindowObservation floating_child{ .id = 5, .transient_for = 3, .geometry = Geometry{ 0, 0, 200, 100 } };
+    WindowObservation tiled_child{ .id = 4, .properties = { .transient_for = 3 } };
+    WindowObservation floating_child{ .id = 5, .properties = { .transient_for = 3 }, .geometry = Geometry{ 0, 0, 200, 100 } };
     state.admit(tiled_child);
     CHECK(state.require(4).tiled());
     CHECK(state.require(4).workspace == 2);
@@ -809,26 +809,26 @@ TEST_CASE("Button presses choose bindings before click focus and split gestures"
     REQUIRE(move.interaction);
     CHECK(std::get<State::Grip>(*move.interaction).window == 1);
     // A plain gap click resizes; a quick second click or Ctrl click resets the split.
-    state.ratio(0, SplitAddress{ 0 }, 0.3);
+    state.ratio(0, 0, 0.3);
     REQUIRE(split(state.press(XCB_NONE, 310, 400, 1, 0, 1000)));
-    CHECK(state.monitors()[0].current().split_ratios.contains(SplitAddress{ 0 }));
+    CHECK(state.monitors()[0].current().split_ratios.contains(0));
     CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, 0, 1100).interaction);
-    CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(SplitAddress{ 0 }));
-    state.ratio(0, SplitAddress{ 0 }, 0.3);
+    CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(0));
+    state.ratio(0, 0, 0.3);
     CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, XCB_MOD_MASK_CONTROL, 5000).interaction);
-    CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(SplitAddress{ 0 }));
+    CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(0));
     // A command binding focuses the clicked client, then returns its action.
     auto command = state.press(2, 700, 100, 2, super, 5500);
     CHECK(command.consumed);
     CHECK(command.action == Action{ action::ToggleFloat{ } });
     CHECK(state.active_window() == 2);
     // A client that refuses focus runs nothing; the command cannot reach window 2.
-    state.focus_hints(1, false, false);
+    test::focus_hints(state, 1, false, false);
     auto refused = state.press(1, 100, 100, 2, super, 5600);
     CHECK(refused.consumed);
     CHECK_FALSE(refused.action);
     CHECK(state.active_window() == 2);
-    state.focus_hints(1, true, false);
+    test::focus_hints(state, 1, true, false);
     state.focus(1);
     // Hidden clients swallow clicks without focusing.
     test::iconic(state, 2, true);
@@ -852,11 +852,11 @@ TEST_CASE("Adoption resolves the complete transient scene before centering", "[s
                 });
                 auto saved = state.snapshot();
                 std::vector<WindowObservation> scene{
-                    { .id = 1, .wm_class = pinned ? "pinned" : "root", .desktop = pinned ? std::optional<uint32_t>{5} : std::nullopt },
-                    { .id = 2, .transient_for = 1, .geometry = Geometry{ 0, 0, 200, 100 } },
-                    { .id = 3, .wm_class = "tile", .transient_for = 2 },
+                    { .id = 1, .properties = { .wm_class = pinned ? "pinned" : "root" }, .desktop = pinned ? std::optional<uint32_t>{5} : std::nullopt },
+                    { .id = 2, .properties = { .transient_for = 1 }, .geometry = Geometry{ 0, 0, 200, 100 } },
+                    { .id = 3, .properties = { .wm_class = "tile", .transient_for = 2 } },
                     { .id = 4, .desktop = 5 },
-                    { .id = 5, .transient_for = 3, .geometry = Geometry{ 0, 0, 80, 60 } },
+                    { .id = 5, .properties = { .transient_for = 3 }, .geometry = Geometry{ 0, 0, 80, 60 } },
                 };
                 if (reversed)
                     std::ranges::reverse(scene);
@@ -882,7 +882,7 @@ TEST_CASE("Adoption bounds malformed transient chains without losing membership"
     {
         CAPTURE(parent);
         auto state = test::state();
-        state.adopt({ { .id = 1, .transient_for = parent }, { .id = 2, .transient_for = 1 } });
+        state.adopt({ { .id = 1, .properties = { .transient_for = parent } }, { .id = 2, .properties = { .transient_for = 1 } } });
         state.settle();
         CHECK(state.clients().size() == 2);
         CHECK_FALSE(invariants::validate(state));
@@ -901,11 +901,11 @@ TEST_CASE("Adopted newcomers anchor to saved intent without replaying the parent
         auto state = test::state();
         test::configure(state, [](Config& config) {
             config.rules = { { .match = { .class_regex = std::regex("parent") },
-                               .actions = { .workspace = 2, .geometry = RuleGeometry{ .position = std::pair<int16_t, int16_t>{ 1, 2 }, .width = 400, .height = 300 } } } };
+                               .actions = { .workspace = 2, .geometry = GeometryRequest{ .x = 1, .y = 2, .width = 400, .height = 300 } } } };
         });
         state.restore(saved);
-        state.adopt({ { .id = 2, .transient_for = 1, .geometry = Geometry{ 0, 0, 100, 60 } },
-                      { .id = 1, .wm_class = "parent" } });
+        state.adopt({ { .id = 2, .properties = { .transient_for = 1 }, .geometry = Geometry{ 0, 0, 100, 60 } },
+                      { .id = 1, .properties = { .wm_class = "parent" } } });
         state.settle();
         CHECK(state.require(1).workspace == 1);
         CHECK(state.require(2).workspace == 1);
@@ -919,10 +919,10 @@ TEST_CASE("Rule sizes use the same frame sizing as application requests", "[stat
 {
     auto state = test::state();
     test::configure(state, [](Config& config) {
-        config.rules = { { .match = { .title_regex = std::regex("small") }, .actions = { .geometry = RuleGeometry{ .width = 9 } } } };
+        config.rules = { { .match = { .title_regex = std::regex("small") }, .actions = { .geometry = GeometryRequest{ .width = 9 } } } };
     });
     add(state, 1, { .floating = true, .geometry = { 10, 20, 3, 3 } });
-    state.title(1, "small");
+    test::title(state, 1, "small");
     // A 1x1 window inside a clipped border becomes 9x1 inside the configured 2px border.
     auto frame = floating_mode(state.require(1))->geometry;
     CHECK(frame.width == 13);
@@ -937,11 +937,11 @@ TEST_CASE("Rule positions are relative to the dock-reduced workarea", "[state][r
         config.appearance.border_width = 0;
         config.rules = { { .match = { .title_regex = std::regex("placed") },
                            .actions = { .monitor = size_t{ 1 },
-                                        .geometry = RuleGeometry{ .position = std::pair<int16_t, int16_t>{ 100, 200 },
+                                        .geometry = GeometryRequest{ .x = 100, .y = 200,
                                                                   .width = 300, .height = 150 } } } };
     });
     add(state, 1, { .floating = true });
-    state.title(1, "placed");
+    test::title(state, 1, "placed");
     CHECK(floating_mode(state.require(1))->geometry == Geometry{ 1100, 240, 300, 150 });
     // Reload reapplies the rule against the current workarea.
     state.reserve(9, DockStrut{ .top = { 60 } });
@@ -982,13 +982,14 @@ TEST_CASE("Initial geometry rules override hints after monitor relocation in bot
                 config.appearance.border_width = 0;
                 RuleActions actions{ .workspace = 2, .monitor = size_t{1} };
                 if (geometry_rule)
-                    actions.geometry = RuleGeometry{
-                        .position = geometry_rule == 1 ? std::optional{ std::pair<int16_t, int16_t>{ 100, 200 } } : std::nullopt,
+                    actions.geometry = GeometryRequest{
+                        .x = geometry_rule == 1 ? std::optional<int16_t>{ 100 } : std::nullopt,
+                        .y = geometry_rule == 1 ? std::optional<int16_t>{ 200 } : std::nullopt,
                         .width = 210, .height = 140 };
                 config.rules = { { .match = { .class_regex = std::regex("child") }, .actions = actions } };
             });
             WindowObservation parent{ .id = 1 };
-            WindowObservation child{ .id = 2, .wm_class = "child", .transient_for = 1,
+            WindowObservation child{ .id = 2, .properties = { .wm_class = "child", .transient_for = 1 },
                                      .geometry = Geometry{ 0, 0, 200, 100 },
                                      .size_hints = { .user_position = std::pair<int16_t, int16_t>{ 120, 130 },
                                                      .width = 170, .height = 110 } };
@@ -1016,18 +1017,18 @@ TEST_CASE("Ratio bounds apply to writes and every workspace after reload", "[sta
     auto state = test::state(2);
     for (size_t monitor = 0; monitor < 2; ++monitor)
     {
-        state.ratio(monitor, SplitAddress{ 0 }, 0.2);
+        state.ratio(monitor, 0, 0.2);
         state.switch_workspace(monitor, 1).value();
-        state.ratio(monitor, SplitAddress{ 0 }, 0.8);
+        state.ratio(monitor, 0, 0.8);
     }
     test::configure(state, [](Config& config) { config.layout.min_ratio = 0.4; });
     for (auto const& monitor : state.monitors())
     {
-        CHECK(monitor.workspaces[0].split_ratios.at(SplitAddress{ 0 }) == 0.4);
-        CHECK(monitor.workspaces[1].split_ratios.at(SplitAddress{ 0 }) == 0.6);
+        CHECK(monitor.workspaces[0].split_ratios.at(0) == 0.4);
+        CHECK(monitor.workspaces[1].split_ratios.at(0) == 0.6);
     }
-    state.ratio(0, SplitAddress{ 1 }, 0.1);
-    CHECK(state.monitors()[0].current().split_ratios.at(SplitAddress{ 1 }) == 0.4);
+    state.ratio(0, 1, 0.1);
+    CHECK(state.monitors()[0].current().split_ratios.at(1) == 0.4);
     CHECK_FALSE(invariants::validate(state));
     // An outward adjustment at an implicit default must remain a no-op.
     state.reset_ratios(0);
@@ -1043,7 +1044,7 @@ TEST_CASE("Split double clicks identify their output and workspace", "[state][dr
     add(state, 2);
     add(state, 3, { .workspace = 1 });
     add(state, 4, { .workspace = 1 });
-    state.ratio(0, SplitAddress{ 0 }, 0.3);
+    state.ratio(0, 0, 0.3);
     auto first = state.press(XCB_NONE, 310, 400, 1, 0, 1000);
     REQUIRE(first.interaction);
     state.begin_drag(*first.interaction, 310, 400, 1);
@@ -1057,14 +1058,14 @@ TEST_CASE("Split double clicks identify their output and workspace", "[state][dr
     {
         test::outputs(state, { test::output("replacement") });
     }
-    state.ratio(0, SplitAddress{ 0 }, 0.3);
+    state.ratio(0, 0, 0.3);
     state.settle();
     auto second = state.press(XCB_NONE, 310, 400, 1, 0, 1100);
     REQUIRE(second.interaction);
     CHECK(std::holds_alternative<State::SplitHit>(*second.interaction));
-    CHECK(state.monitors()[0].current().split_ratios.at(SplitAddress{ 0 }) == 0.3);
+    CHECK(state.monitors()[0].current().split_ratios.at(0) == 0.3);
     CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, 0, 1200).interaction);
-    CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(SplitAddress{ 0 }));
+    CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(0));
 }
 
 TEST_CASE("A pending launch claims its window before an empty slot listed first", "[state][scratchpad]")
@@ -1074,7 +1075,7 @@ TEST_CASE("A pending launch claims its window before an empty slot listed first"
     scratch.match.class_regex = notes.match.class_regex = std::regex("term");
     test::configure(state, [&](Config& config) { config.scratchpads = { scratch, notes }; });
     state.scratchpad_pending("notes", true);
-    state.admit({ .id = 1, .wm_class = "term", .wm_class_name = "term" });
+    state.admit({ .id = 1, .properties = { .wm_class = "term", .wm_class_name = "term" } });
     CHECK(state.named_scratchpad("notes")->claimed_window() == 1);
     CHECK(state.named_scratchpad("scratch")->claimed_window() == XCB_NONE);
     CHECK_FALSE(state.require(1).iconic);
@@ -1100,7 +1101,7 @@ TEST_CASE("Activation shows a client that refuses focus and keeps focus on its m
     term.match.class_regex = std::regex("term");
     test::configure(state, [&](Config& config) { config.scratchpads = { term }; });
     state.admit({ .id = 1 });
-    state.admit({ .id = 2, .wm_class = "term", .wm_class_name = "term", .accepts_input = false });
+    state.admit({ .id = 2, .properties = { .wm_class = "term", .wm_class_name = "term", .accepts_input = false } });
     REQUIRE(state.require(2).iconic);
     state.switch_workspace(0, 1).value();
     state.settle();
@@ -1120,7 +1121,7 @@ TEST_CASE("Toggling a shown scratchpad that refuses focus hides it", "[state][sc
     test::configure(state, [&](Config& config) { config.scratchpads = { term }; });
     state.admit({ .id = 1 });
     state.scratchpad_pending("term", true);
-    state.admit({ .id = 2, .wm_class = "term", .wm_class_name = "term", .accepts_input = false });
+    state.admit({ .id = 2, .properties = { .wm_class = "term", .wm_class_name = "term", .accepts_input = false } });
     state.settle();
     REQUIRE_FALSE(state.require(2).iconic);
     REQUIRE(state.active_window() == 1);
@@ -1130,7 +1131,7 @@ TEST_CASE("Toggling a shown scratchpad that refuses focus hides it", "[state][sc
     REQUIRE(state.toggle_scratchpad("term").value() == nullptr);
     CHECK_FALSE(state.require(2).iconic);
 
-    state.admit({ .id = 3, .accepts_input = false });
+    state.admit({ .id = 3, .properties = { .accepts_input = false } });
     state.stash(3);
     state.cycle_scratchpad_pool();
     REQUIRE_FALSE(state.require(3).iconic);

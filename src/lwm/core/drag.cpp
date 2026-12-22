@@ -63,14 +63,14 @@ State::Press State::press(xcb_window_t window, int16_t x, int16_t y, uint8_t but
         return { false };
     }
     auto& monitor = monitors_[hit->monitor];
-    auto previous = std::exchange(gap_click_, GapClick{ time, hit->hit.address, monitor.name, monitor.current_workspace });
+    auto previous = std::exchange(gap_click_, GapClick{ time, hit->split.index, monitor.name, monitor.current_workspace });
     auto elapsed = previous ? static_cast<int32_t>(time - previous->time) : 0;
     bool double_click =
-        elapsed > 0 && elapsed < 400 && previous->address == hit->hit.address && previous->output == monitor.name
+        elapsed > 0 && elapsed < 400 && previous->split == hit->split.index && previous->output == monitor.name
         && previous->workspace == monitor.current_workspace;
     if (!double_click && !(modifiers & XCB_MOD_MASK_CONTROL))
         return { true, *hit };
-    if (monitor.current().split_ratios.erase(hit->hit.address))
+    if (monitor.current().split_ratios.erase(hit->split.index))
         mutated();
     gap_click_.reset();
     return { true };
@@ -119,8 +119,11 @@ void State::begin_drag(Interaction const& interaction, int16_t x, int16_t y, uin
     if (drag_)
         return;
     auto const& monitor = monitors_[hit.monitor];
-    SplitDrag drag{ hit.monitor,           monitor.current_workspace,         hit.hit,
-                    working_area(monitor), monitor.current().layout_strategy, view(hit.monitor).tiles() };
+    SplitDrag drag{ hit,
+                    monitor.current_workspace,
+                    working_area(monitor),
+                    monitor.current().layout_strategy,
+                    view(hit.monitor).tiles() };
     drag_ = Drag{ drag, x, y, x, y, button };
 }
 
@@ -130,9 +133,9 @@ std::optional<State::SplitHit> State::split_at(int16_t x, int16_t y) const
     if (!index)
         return std::nullopt;
     auto const& monitor = monitors_[*index];
-    auto count = view(*index).tiles().size();
-    auto hit = layout().hit_test(count, working_area(monitor), monitor.current(), x, y);
-    return hit ? std::optional{ SplitHit{ *hit, *index } } : std::nullopt;
+    auto arrangement = arrange(view(*index).tiles().size(), monitor, monitor.current());
+    return arrangement.split_at(x, y, static_cast<int32_t>(config_.layout.resize_grab_threshold))
+        .transform([&](Split const& split) { return SplitHit{ split, *index }; });
 }
 
 void State::drag_to(int16_t x, int16_t y)
@@ -163,11 +166,11 @@ void State::drag_to(int16_t x, int16_t y)
     }
     auto const& resize = std::get<SplitDrag>(drag_->operation);
     auto const& split = resize.split;
-    if (split.available_extent <= 0)
+    if (split.extent <= 0)
         return;
-    int32_t delta = split.direction == SplitDirection::Horizontal ? drag_->dx() : drag_->dy();
+    int32_t delta = split.horizontal() ? drag_->dx() : drag_->dy();
     // Validation guarantees the resized workspace is still current.
-    ratio(resize.monitor, split.address, split.ratio + static_cast<double>(delta) / split.available_extent);
+    ratio(resize.monitor, split.index, split.ratio + static_cast<double>(delta) / split.extent);
 }
 
 bool State::drag_valid() const
@@ -206,8 +209,7 @@ void State::end_drag(bool commit)
     auto const& workspace = monitor.current();
     auto participants = view(target).tiles();
     std::erase(participants, client->id);
-    auto area = working_area(monitor);
-    size_t slot = layout().drop_target_index(participants.size() + 1, area, workspace, drag.last_x, drag.last_y);
+    size_t slot = arrange(participants.size() + 1, monitor, workspace).slot_at(drag.last_x, drag.last_y);
     xcb_window_t anchor = slot < participants.size() && require(participants[slot]).workspace == monitor.current_workspace
         ? participants[slot]
         : XCB_NONE;

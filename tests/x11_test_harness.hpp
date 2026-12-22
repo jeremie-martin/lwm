@@ -335,7 +335,7 @@ inline std::optional<std::vector<uint32_t>>
 read_property32(xcb_connection_t* conn, xcb_window_t window, xcb_atom_t atom, xcb_atom_t type)
 {
     auto reply = xproperty::receive(
-        conn, xproperty::request(conn, window, atom, XCB_GET_PROPERTY_TYPE_ANY, UINT32_MAX)
+        conn, xproperty::request(conn, window, atom)
     );
     REQUIRE(reply);
     if (reply->type == XCB_NONE)
@@ -386,7 +386,7 @@ inline bool wait_for_state(
 inline std::optional<xcb_window_t>
 get_window_property_window(xcb_connection_t* conn, xcb_window_t window, xcb_atom_t atom)
 {
-    return xproperty::scalar(conn, xproperty::request(conn, window, atom, XCB_ATOM_WINDOW, 1), XCB_ATOM_WINDOW);
+    return xproperty::scalar(xproperty::receive(conn, xproperty::request(conn, window, atom)), XCB_ATOM_WINDOW);
 }
 
 inline std::optional<xcb_window_t> supporting_wm_window(X11Connection& conn)
@@ -839,7 +839,7 @@ inline bool is_stacked_above(X11Connection& conn, xcb_window_t upper, xcb_window
 inline std::optional<uint32_t> get_wm_state(X11Connection& conn, xcb_window_t window, xcb_atom_t wm_state)
 {
     auto reply = xproperty::receive(
-        conn.get(), xproperty::request(conn.get(), window, wm_state, wm_state, UINT32_MAX)
+        conn.get(), xproperty::request(conn.get(), window, wm_state)
     );
     auto values = xproperty::words(reply, wm_state);
     return values.size() >= 2 ? std::optional{ values.front() } : std::nullopt;
