@@ -107,9 +107,9 @@ Authoritative state:
 | --- | --- |
 | Client placement, mode, hiding, requested flags, preferences | User, application and rule intent; effective classification is derived |
 | `Workspace::windows` | Tiled membership and layout order; each tiled client occurs exactly once |
-| `Workspace::preferred_tile` | Destination intent after relocation; actual tiled focus clears it |
 | `Client::order` / `Fixture::order` | Registration order across both registries |
-| `Client::mru_order` | Completed focus recency; zero means never focused |
+| `Client::mru_order` | Rank of the last focus, or of a later arrival by mapping or moving; zero for a window that asked for no focus |
+| `user_time_` | When the user last chose a window |
 | `Client::fullscreen_claim` | Fullscreen claim rank, newest highest; zero means not fullscreen |
 | `active_window` | Final selected managed window, or none |
 | Named scratchpad slots and pool | The only scratchpad membership records |
@@ -236,8 +236,7 @@ if it became ineligible.
 
 `insert()`, `erase()`, `withdraw()`, `relocate()` and `floating()` own membership and focus
 consequences. Relocating the active client follows a shown destination or chooses
-replacement focus on the source monitor; hidden destinations remember a tile
-preference. A floating rectangle may be preserved, centered or translated when the
+replacement focus on the source monitor. A floating rectangle may be preserved, centered or translated when the
 monitor changes. Application and user floating geometry joins the monitor under its
 center.
 
@@ -307,16 +306,15 @@ maximize. Focus eligibility requires visibility and an input hint or `WM_TAKE_FO
 `focus()` deiconifies and selects the placement, then falls back if the target is
 suppressed. `activate()`, used by activation requests and scratchpad recall, shows a
 client that refuses focus the same way and leaves focus with an eligible window on its
-monitor. Operations that choose a window as policy (workspace and monitor
-navigation) fall back explicitly; nothing else repairs focus as a side effect.
-`settle()` is the one repair: a selection that lost its client or eligibility, or an
-empty selection, takes the focused monitor's fallback, and it records only the final
-choice. Focus cleared on purpose (`focus(XCB_NONE)`, used when the pointer moves to an
-empty part of another monitor) stays empty until a later choice; `hover()` implements
-focus-follows-pointer and pointer monitor selection. Fallback
-prefers the destination tile, then the most recent eligible tile of the current
-workspace, then sticky tiles, then floating clients by recency. Cycling keeps one MRU
-order across consecutive steps and rechecks eligibility at each step.
+monitor. `fallback()` is the most recently used or arrived window that can hold focus on
+a monitor, of any kind. `focus_recent()` applies it whenever the user goes to a monitor or
+workspace, by command, pager or pointer. `settle()` is the one repair: a selection that
+lost its client or eligibility, or an empty one, takes the same fallback, so focus is
+empty only when nothing on the monitor can hold it. Settling records only the final
+choice, and does not count its own repair as the user's. `hover()` implements
+focus-follows-pointer, including after the keyboard moved focus away from a resting
+pointer. Cycling keeps one recency order across consecutive steps and rechecks
+eligibility at each step.
 
 `stacking::compute_order()` derives one bottom-to-top order for clients and fixtures
 using visibility from the projected presentations: one sort by rank, in which a floating
@@ -395,7 +393,7 @@ keeps the idle connection until it exits. After a failed exec, main keeps the ol
 `WindowManager` until the recovery owns the screen and has closed the duplicate.
 
 `State::snapshot()` stores private intent in `_LWM_RESTART`: placements, modes, hiding,
-preferences, urgency, focus ranks and released focus, workspace graphs, scratchpad
+preferences, urgency, focus ranks, workspace graphs, scratchpad
 claims, pending launches, pool order, fullscreen claims, close requests, per-client
 flags (borderless, desktop pin, fullscreen monitors), fixture roles with
 registration ranks, and the server order of output names that fullscreen monitor
@@ -440,7 +438,7 @@ teardown-related BadWindow/BadDrawable errors are DEBUG.
 Types prevent mode/storage disagreement, fixture placement and simultaneous
 Above/Below preferences. `invariants::validate()` checks the persistent graph (valid
 placement, nonempty frames, exact tiled membership, unique identities and ranks,
-consistent fullscreen claims, exclusive scratchpad ownership, no hidden tile preference, a managed
+consistent fullscreen claims, exclusive scratchpad ownership, a managed
 active window), then live facts: registry bounds, fullscreen flags and focus eligibility. Debug
 builds check on event-loop entry and after every completed operation, aborting on
 violation. Model invariants do not establish X delivery or ordering; integration tests

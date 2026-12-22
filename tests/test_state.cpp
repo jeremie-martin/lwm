@@ -43,13 +43,13 @@ TEST_CASE("Registration attaches tiles and removal releases every membership", "
     add(state, 3);
     auto const& workspace = state.monitors()[0].workspaces[0];
     CHECK(workspace.windows == std::vector<xcb_window_t>{ 1, 3 });
+    test::focus(state, 1);
     test::focus(state, 3);
     state.claim_scratchpad(3, ScratchpadConfig{ .name = "term" });
     state.pool_scratchpad(2);
     state.erase(3);
     state.settle();
     CHECK(workspace.windows == std::vector<xcb_window_t>{ 1 });
-    CHECK(workspace.preferred_tile == XCB_NONE);
     CHECK(state.active_window() == 1);
     CHECK(state.named_scratchpad("term")->claimed_window() == XCB_NONE);
     state.erase(2);

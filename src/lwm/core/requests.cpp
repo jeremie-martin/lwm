@@ -66,8 +66,9 @@ void State::request_activation(xcb_window_t id, bool application, uint32_t times
     {
         if (timestamp == 0)
             return deny("missing-timestamp");
-        // The active client's interaction is the newer of its focus and its property.
-        auto known = find(active_window_) ? require(active_window_).user_time : 0;
+        // The user's latest interaction is choosing a window or, as the active client
+        // reports, using it.
+        auto known = user_time_;
         if (active_user_time && (!known || timestamp_is_before(known, active_user_time)))
             known = active_user_time;
         if (known && timestamp_is_before(timestamp, known))
@@ -104,7 +105,7 @@ void State::switch_desktop(uint32_t desktop)
     focus_monitor(monitor);
     // A switch on the now focused monitor chooses its own focus.
     if (!switch_workspace(monitor, workspace).value())
-        focus_fallback(monitor);
+        focus_recent(monitor);
 }
 
 // WM_HINTS also mirrors the urgency LWM publishes, so only a hint that differs

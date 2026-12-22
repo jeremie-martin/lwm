@@ -674,6 +674,33 @@ TEST_CASE("Integration: applications cannot minimize themselves", "[integration]
     CHECK(wait_for_active_window(conn, w1));
 }
 
+TEST_CASE("Integration: a window that asks for no focus maps without taking it", "[integration][focus][user_time]")
+{
+    auto env = TestEnvironment::create();
+    auto& conn = env.conn;
+    auto active = create_window(conn, 10, 10, 200, 200);
+    REQUIRE(map_until_active(conn, active));
+    auto window = create_window(conn, 10, 10, 200, 200);
+    // Toolkits keep the time on the window itself or on one it names.
+    auto holder = window;
+    uint32_t time = 0;
+    SECTION("On the window") { }
+    SECTION("On its user-time window")
+    {
+        holder = create_window(conn, -10, -10, 1, 1);
+        set_property(conn, window, "_NET_WM_USER_TIME_WINDOW", XCB_ATOM_WINDOW, { &holder, 1 });
+    }
+    set_property(conn, holder, "_NET_WM_USER_TIME", XCB_ATOM_CARDINAL, { &time, 1 });
+    map_window(conn, window);
+    REQUIRE(wait_for_window_class(conn, window, "tiled"));
+    observe_title_after_events(conn, window);
+    CHECK_FALSE(is_hidden(conn, window));
+    CHECK(wait_for_active_window(conn, active));
+    // The user can still choose it.
+    ipc_ok("window focus " + std::to_string(window));
+    REQUIRE(wait_for_active_window(conn, window));
+}
+
 TEST_CASE("Integration: a focus change clears _NET_WM_STATE_FOCUSED from the previous window", "[integration][focus][ewmh]")
 {
     auto test_env = TestEnvironment::create();

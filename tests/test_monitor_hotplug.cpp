@@ -19,7 +19,7 @@ TEST_CASE("Output reconciliation preserves complete surviving workspace state", 
     auto state = test::state(2);
     test::outputs(state, { test::output("A"), test::output("B", 1000) });
     test::add(state, 10);
-    state.relocate(10, 0, 2).value(); // A hidden destination remembers the tile preference.
+    state.relocate(10, 0, 2).value();
     test::add(state, 20, { .workspace = 2 });
     state.switch_workspace(0, 1).value();
     state.switch_workspace(0, 2).value();
@@ -29,7 +29,6 @@ TEST_CASE("Output reconciliation preserves complete surviving workspace state", 
     auto const& restored = state.monitors()[1].workspaces[2];
     CHECK(state.monitors()[1].name == "A");
     CHECK(restored.windows == std::vector<xcb_window_t>{ 10, 20 });
-    CHECK(restored.preferred_tile == 10);
     CHECK(restored.layout_strategy == LayoutStrategy::Monocle);
     CHECK(restored.split_ratios.at(1) == 0.3);
     CHECK(state.monitors()[1].current_workspace == 2);
@@ -49,25 +48,15 @@ TEST_CASE("Removed outputs merge tiled membership without replacing surviving po
     state.switch_workspace(1, 1).value();
     state.ratio(1, 0, 0.4);
     state.switch_workspace(1, 0).value();
-    xcb_window_t expected = 20;
-    SECTION("surviving focus takes precedence")
-    {
-        test::add(state, 30, { .monitor = 1 });
-        state.relocate(30, 1, 1).value();
-        expected = 30;
-    }
-    SECTION("empty destination inherits incoming focus") { }
+    test::add(state, 30, { .monitor = 1, .workspace = 1 });
     for (xcb_window_t id : { 10, 20 })
     {
         test::add(state, id);
         state.relocate(id, 0, 1).value();
     }
-    REQUIRE(state.monitors()[0].workspaces[1].preferred_tile == 20);
     test::outputs(state, { test::output("kept") });
     auto const& ws = state.monitors()[0].workspaces[1];
-    CHECK(ws.preferred_tile == expected);
-    CHECK(ws.windows[ws.windows.size() - 2] == 10);
-    CHECK(ws.windows.back() == 20);
+    CHECK(ws.windows == std::vector<xcb_window_t>{ 30, 10, 20 });
     CHECK(ws.split_ratios.at(0) == 0.4);
 }
 

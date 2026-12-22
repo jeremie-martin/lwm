@@ -5,38 +5,125 @@ using namespace lwm;
 using test::add;
 using test::add_floating;
 
-TEST_CASE(
-    "Focus fallback uses tile recency, membership, sticky tiles, then floating recency",
-    "[focus][policy]"
-)
+TEST_CASE("Focus returns to the most recently used window of any kind on its monitor", "[focus][policy]")
+{
+    auto state = test::state(2);
+    add(state, 1);
+    add_floating(state, 2);
+    add(state, 3, { .workspace = 1 });
+    state.sticky(3, true);
+    add_floating(state, 4);
+    add(state, 5, { .monitor = 1 });
+    for (xcb_window_t id : { 1, 3, 5, 2, 4 }) test::focus(state, id);
+    auto after_closing = [&](xcb_window_t id)
+    {
+        state.erase(id);
+        state.settle();
+        return state.active_window();
+    };
+    CHECK(after_closing(4) == 2);
+    SECTION("Closing") { CHECK(after_closing(2) == 3); }
+    SECTION("Hiding")
+    {
+        test::iconic(state, 2, true);
+        state.settle();
+        CHECK(state.active_window() == 3);
+    }
+    SECTION("Leaving a workspace and coming back")
+    {
+        state.switch_workspace(0, 1).value();
+        state.settle();
+        CHECK(state.active_window() == 3); // The sticky tile is all there is.
+        state.sticky(3, false);
+        state.switch_workspace(0, 2).value();
+        state.settle();
+        CHECK(state.active_window() == XCB_NONE);
+        state.switch_workspace(0, 0).value();
+        CHECK(state.active_window() == 2);
+        return;
+    }
+    CHECK(after_closing(3) == 1);
+    CHECK(after_closing(1) == XCB_NONE); // Another monitor's window is not a replacement.
+}
+
+TEST_CASE("Going to a monitor focuses its last used window however one gets there", "[focus][policy]")
+{
+    auto state = test::state(3);
+    add(state, 1);
+    add(state, 2, { .monitor = 1 });
+    add_floating(state, 3, 1);
+    for (xcb_window_t id : { 3, 2, 1 }) test::focus(state, id);
+    SECTION("Command") { state.navigate_monitor(1); }
+    SECTION("Pointer over a gap") { state.hover(XCB_NONE, 1003, 5); }
+    SECTION("Pager") { state.switch_desktop(state.desktop_index(1, 0)); }
+    CHECK(state.active_window() == 2);
+    // A gap on the monitor in use changes nothing.
+    auto revision = state.revision();
+    state.hover(XCB_NONE, 1005, 5);
+    CHECK(state.revision() == revision);
+    // An empty monitor is still selected.
+    state.hover(XCB_NONE, 2500, 5);
+    state.settle();
+    CHECK(state.active_window() == XCB_NONE);
+    CHECK(state.focused_monitor() == 2);
+}
+
+TEST_CASE("A window arriving out of sight is found first, however it was sent", "[focus][policy][admission]")
+{
+    auto state = test::state();
+    add(state, 1, { .workspace = 1 });
+    add(state, 2);
+    for (xcb_window_t id : { 1, 2 }) test::focus(state, id);
+    WindowObservation window{ .id = 3 };
+    SECTION("By the application") { window.desktop = 1; }
+    SECTION("By a rule")
+    {
+        test::configure(state, [](Config& config) { config.rules = { { .transient = true, .actions = { .workspace = 1 } } }; });
+        window.properties.transient_for = 99;
+    }
+    state.admit(window);
+    state.settle();
+    CHECK(state.active_window() == 2);
+    state.switch_workspace(0, 1).value();
+    CHECK(state.active_window() == 3);
+}
+
+TEST_CASE("A window that asks for no focus takes it only when nothing else can", "[focus][policy][admission]")
+{
+    auto state = test::state();
+    add(state, 1);
+    add(state, 2);
+    for (xcb_window_t id : { 1, 2 }) test::focus(state, id);
+    state.admit({ .id = 3, .unfocused = true });
+    state.settle();
+    CHECK(state.active_window() == 2);
+    // It never counts as recently used, so closing a window skips it.
+    state.erase(2);
+    state.settle();
+    CHECK(state.active_window() == 1);
+    state.erase(1);
+    state.settle();
+    CHECK(state.active_window() == 3);
+}
+
+TEST_CASE("Applications cannot act on a time before the user's last choice", "[focus][policy]")
 {
     auto state = test::state();
     for (xcb_window_t id : { 1, 2, 3 }) add(state, id);
-    add(state, 4, { .workspace = 1 });
-    add(state, 5, { .workspace = 2 });
-    add_floating(state, 6);
-    add_floating(state, 7);
-    state.sticky(4, true);
-    state.sticky(5, true);
-    for (xcb_window_t id : { 2, 1, 3 }) test::focus(state, id);
-    REQUIRE(state.fallback(0) == 3);
-    test::iconic(state, 3, true);
-    REQUIRE(state.fallback(0) == 1);
-    test::iconic(state, 1, true);
-    REQUIRE(state.fallback(0) == 2);
-    test::iconic(state, 2, true);
-    // Sticky tiles follow reverse workspace order.
-    REQUIRE(state.fallback(0) == 5);
-    state.erase(5);
-    REQUIRE(state.fallback(0) == 4);
-    state.sticky(4, false);
-    // Then the most recent visible floating client.
-    REQUIRE(state.fallback(0) == 7);
-    test::focus(state, 6);
-    REQUIRE(state.fallback(0) == 6);
-    test::iconic(state, 6, true);
-    test::iconic(state, 7, true);
-    REQUIRE(state.fallback(0) == XCB_NONE);
+    state.focus(1, 50);
+    state.settle();
+    state.focus(2, 100);
+    state.settle();
+    // Closing the chosen window does not forget when it was chosen.
+    state.erase(2);
+    state.settle(500);
+    REQUIRE(state.active_window() == 1);
+    state.request_activation(3, true, 70);
+    CHECK(state.active_window() == 1);
+    CHECK(state.require(3).urgency.wm);
+    // The replacement was LWM's choice, so a request between the two is still newer.
+    state.request_activation(3, true, 200);
+    CHECK(state.active_window() == 3);
 }
 
 TEST_CASE("Automatic focus excludes clients that cannot hold focus", "[focus][policy]")
@@ -103,11 +190,6 @@ TEST_CASE("MRU traversal keeps its order but reads eligibility and lifetime live
     test::iconic(state, 2, false);
     REQUIRE(cycle(true) == 4);
     REQUIRE(cycle(true) == 2);
-    // Without a current window, a new traversal starts at either end of recency.
-    test::focus(state, XCB_NONE);
-    REQUIRE(cycle(true) == 2);
-    test::focus(state, XCB_NONE);
-    REQUIRE(cycle(false) == 1);
 }
 
 TEST_CASE("Monitor index at point uses half-open monitor bounds", "[focus][monitor]")
@@ -128,28 +210,23 @@ TEST_CASE("Only completed focus contributes to recency", "[focus][state]")
     add_floating(state, 2);
     add(state, 3);
     state.floating(3, true);
-    for (auto const& [id, client] : state.clients()) CHECK(client.mru_order == 0);
+    auto recency = [&](xcb_window_t id) { return state.require(id).mru_order; };
+    auto arrived = recency(1);
     state.focus(1, 10);
     state.focus(2, 20);
-    CHECK(state.require(1).mru_order == 0);
     CHECK(state.settle());
-    CHECK(state.require(1).mru_order == 0);
-    CHECK(state.require(1).user_time == 0);
-    CHECK(state.require(2).mru_order == 1);
-    CHECK(state.require(2).user_time == 20);
+    CHECK(recency(1) == arrived);
+    auto used = recency(2);
+    CHECK(used > recency(3));
     CHECK_FALSE(state.settle());
-    CHECK(state.require(2).mru_order == 1);
+    CHECK(recency(2) == used);
 
     state.focus(3);
     test::iconic(state, 3, true);
     state.settle();
-    CHECK(state.active_window() == 1);
-    CHECK(state.require(1).mru_order == 2);
-    CHECK(state.require(3).mru_order == 0);
-    test::configure(state, [](Config&) { });
-    state.focus(XCB_NONE); // A released focus stays empty until a later choice.
-    state.settle();
-    CHECK(state.active_window() == XCB_NONE);
+    CHECK(state.active_window() == 2);
+    CHECK(recency(2) > used);
+    CHECK(recency(3) < used);
 }
 
 TEST_CASE("Activation owns restoration and placement and refuses ineligible clients", "[focus][state]")
@@ -165,7 +242,6 @@ TEST_CASE("Activation owns restoration and placement and refuses ineligible clie
     CHECK(state.monitors()[1].current_workspace == 2);
     CHECK(state.active_window() == 2);
     CHECK(state.settle());
-    CHECK(state.require(2).user_time == 42);
 
     SECTION("Unknown ID") { state.focus(99); }
     SECTION("No input protocol")
@@ -221,6 +297,8 @@ TEST_CASE("Settling cancels an invalidated drag and repairs focus", "[focus][sta
     add(state, 2);
     add_floating(state, 3);
     test::transient(state, 3, 2);
+    state.focus(2);
+    state.settle();
     state.focus(1);
     SECTION("Window drag")
     {
@@ -238,26 +316,6 @@ TEST_CASE("Settling cancels an invalidated drag and repairs focus", "[focus][sta
     CHECK_FALSE(state.drag());
     CHECK(settled);
     CHECK(state.active_window() == 2);
-}
-
-TEST_CASE("Tile destination preference does not manufacture focus history", "[focus][state]")
-{
-    auto state = test::state();
-    add(state, 1, { .workspace = 1 });
-    add(state, 2);
-    add(state, 3, { .workspace = 1 });
-    test::focus(state, 1);
-    state.switch_workspace(0, 0).value();
-    state.relocate(2, 0, 1).value();
-    state.switch_workspace(0, 1).value();
-    CHECK(state.fallback(0) == 2);
-    CHECK(state.require(2).mru_order == 0);
-    SECTION("An actual tiled focus supersedes the preference") { test::focus(state, 3); }
-    SECTION("Removing the preferred client clears its preference") { state.erase(2); }
-    SECTION("Minimizing the preferred client clears its preference") { test::iconic(state, 2, true); }
-    CHECK(state.monitors()[0].current().preferred_tile == XCB_NONE);
-    state.settle();
-    CHECK(state.fallback(0) == state.active_window());
 }
 
 TEST_CASE("Focus history survives restart without a capacity or synthetic entries", "[focus][restart][state]")
@@ -315,7 +373,8 @@ TEST_CASE("Recorded user time follows each explicit focus across wraparound", "[
     // Refocusing after more than 2^31 ms looks older in serial order, yet it is the latest.
     state.focus(1, 0x90000010);
     state.settle();
-    CHECK(state.require(1).user_time == 0x90000010);
+    state.request_activation(2, true, 0x9000000F);
+    CHECK(state.active_window() == 1);
     state.request_activation(2, true, 0x90000020);
     state.settle();
     CHECK(state.active_window() == 2);

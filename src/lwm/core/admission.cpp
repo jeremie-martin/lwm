@@ -54,6 +54,7 @@ ScratchpadConfig const* State::install(WindowObservation const& window, uint64_t
                          .monitor = focused_monitor_,
                          .workspace = monitors_[focused_monitor_].current_workspace,
                          .fullscreen_monitors = window.fullscreen_monitors,
+                         .mru_order = window.unfocused ? 0 : next_recency_,
                          .order = order };
     Client client{ intent, acyclic(window.id, window.properties) };
     client.rule = matching_rule(client);
@@ -105,7 +106,7 @@ void State::admit(WindowObservation const& window)
     auto const* scratchpad = install(window, register_window(window.id), true);
     if (place(window.id, window.size_hints))
         recenter(window.id, window.parent_geometry);
-    if (auto const& admitted = require(window.id); admitted.monitor == focused_monitor_ && focusable(admitted))
+    if (auto const& admitted = require(window.id); !window.unfocused && admitted.monitor == focused_monitor_ && focusable(admitted))
         select_focus(window.id);
     if (scratchpad)
         claim_scratchpad(window.id, *scratchpad);
@@ -135,7 +136,6 @@ void State::restore(restart::Snapshot const& snapshot)
     monitors_ = snapshot.monitors;
     focused_monitor_ = snapshot.focused_monitor;
     active_window_ = snapshot.active;
-    focus_released_ = snapshot.focus_released;
     named_scratchpads_ = snapshot.named_scratchpads;
     scratchpad_pool_ = snapshot.pool;
 }
@@ -217,12 +217,8 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
         focus_monitor(monitor_at(monitors_, pointer->first, pointer->second).value_or(0));
     // Startup always commits one explicit focus, even when it is the root. A
     // predecessor's selection survives while it can hold focus.
-    if (auto const* active = find(active_window_); active && focusable(*active))
-        select_focus(active->id, 0, false);
-    else if (focus_released_)
-        focus(XCB_NONE);
-    else
-        focus_fallback(focused_monitor_, false);
+    auto const* active = find(active_window_);
+    select_focus(active && focusable(*active) ? active->id : fallback(focused_monitor_));
     // Pending launches claim only windows that mapped while the WM was absent; saved
     // clients keep the roles they had, as without a restart.
     for (auto* window : newcomers | std::views::keys) claim_pending_scratchpad(window->id);

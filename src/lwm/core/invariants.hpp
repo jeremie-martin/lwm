@@ -61,7 +61,7 @@ inline std::optional<Violation> validate(restart::Snapshot const& graph, uint64_
             fixture.id
         );
     }
-    // Zero ranks mean never focused and not fullscreen.
+    // Zero ranks mean no focus wanted and not fullscreen.
     auto valid_rank = [&](uint64_t rank, auto& seen)
     { return !rank || (rank < rank_limit && seen.insert(rank).second); };
     std::unordered_map<xcb_window_t, ClientIntent const*> clients;
@@ -94,7 +94,6 @@ inline std::optional<Violation> validate(restart::Snapshot const& graph, uint64_
     std::unordered_set<xcb_window_t> tiled;
     for (auto const& [m, monitor] : graph.monitors | std::views::enumerate)
         for (auto const& [w, workspace] : monitor.workspaces | std::views::enumerate)
-        {
             for (auto id : workspace.windows)
             {
                 auto it = clients.find(id);
@@ -106,15 +105,6 @@ inline std::optional<Violation> validate(restart::Snapshot const& graph, uint64_
                     id
                 );
             }
-            auto preferred = clients.find(workspace.preferred_tile);
-            check(
-                workspace.preferred_tile == XCB_NONE
-                    || (workspace.find_window(workspace.preferred_tile) != workspace.windows.end()
-                        && preferred != clients.end() && !preferred->second->iconic),
-                "Workspace tile preference is absent from tiled membership or iconic",
-                workspace.preferred_tile
-            );
-        }
     std::unordered_set<xcb_window_t> claimed;
     std::unordered_set<std::string> names;
     auto check_claim = [&](xcb_window_t id)

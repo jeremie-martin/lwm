@@ -18,15 +18,6 @@ size_t wrap(int64_t index, size_t size)
     return static_cast<size_t>((index % count + count) % count);
 }
 
-// Fold surplus workspaces into the last one. Removed outputs contribute
-// only membership, after all surviving tiles and preferences.
-void merge_membership(Workspace& target, Workspace const& source)
-{
-    target.windows.append_range(source.windows);
-    if (!target.preferred_tile)
-        target.preferred_tile = source.preferred_tile;
-}
-
 bool newer(Client const& a, Client const& b)
 {
     return std::tie(a.mru_order, a.order, a.id) > std::tie(b.mru_order, b.order, b.id);
@@ -93,6 +84,7 @@ void State::insert(Client client)
     assert(client.monitor < monitors_.size() && client.workspace < monitors_[client.monitor].workspaces.size());
     mutated();
     next_order_ = std::max(next_order_, client.order + 1);
+    next_recency_ = std::max(next_recency_, client.mru_order + 1);
     auto const& inserted = clients_.emplace(client.id, std::move(client)).first->second;
     if (inserted.tiled())
         attach(inserted);
@@ -156,8 +148,6 @@ std::optional<TileSlot> State::detach(Client const& client)
         return std::nullopt;
     TileSlot slot{ static_cast<size_t>(it - ws.windows.begin()), monitors_[client.monitor].name, client.workspace };
     ws.windows.erase(it);
-    if (ws.preferred_tile == client.id)
-        ws.preferred_tile = XCB_NONE;
     return slot;
 }
 
@@ -198,52 +188,26 @@ bool State::View::suppressed(Client const& client) const
 
 void State::focus(xcb_window_t id, uint32_t time)
 {
-    if (id != XCB_NONE)
-    {
-        auto const* client = find(id);
-        if (!client || !accepts_focus(*client))
-            return;
-        show(*client);
-        if (!visible(*client))
-            return focus_fallback(client->monitor, false);
-    }
-    select_focus(id, time);
-    focus_released_ = id == XCB_NONE;
+    auto const* client = find(id);
+    if (!client || !accepts_focus(*client))
+        return;
+    show(*client);
+    select_focus(visible(*client) ? id : fallback(client->monitor), time);
 }
 
-void State::focus_fallback(size_t monitor, bool record_user_time)
+// Going to a monitor or workspace, however it happens, focuses what was used there last.
+void State::focus_recent(size_t monitor)
 {
-    select_focus(fallback(monitor), 0, record_user_time);
-}
-
-xcb_window_t State::View::preferred_tile() const
-{
-    auto const& current = state.monitors_[monitor].current();
-    if (current.preferred_tile != XCB_NONE && focusable(state.require(current.preferred_tile)))
-        return current.preferred_tile;
-    Client const* best = nullptr;
-    for (auto id : current.windows | std::views::reverse)
-        if (auto const& client = state.require(id); focusable(client) && (!best || client.mru_order > best->mru_order))
-            best = &client;
-    return best ? best->id : XCB_NONE;
+    focus_monitor(monitor);
+    select_focus(fallback(monitor));
 }
 
 xcb_window_t State::fallback(size_t monitor) const
 {
-    if (monitor >= monitors_.size())
-        return XCB_NONE;
     auto candidates = view(monitor);
-    if (auto window = candidates.preferred_tile(); window != XCB_NONE)
-        return window;
-    // Sticky tiles use reverse workspace order, then reverse membership order.
-    for (auto const& workspace : monitors_[monitor].workspaces | std::views::reverse)
-        if (&workspace != &monitors_[monitor].current())
-            for (auto id : workspace.windows | std::views::reverse)
-                if (candidates.focusable(require(id)))
-                    return id;
     Client const* best = nullptr;
     for (auto const& client : clients_ | std::views::values)
-        if (!client.tiled() && candidates.focusable(client) && (!best || newer(client, *best)))
+        if (candidates.focusable(client) && (!best || newer(client, *best)))
             best = &client;
     return best ? best->id : XCB_NONE;
 }
@@ -264,7 +228,7 @@ void State::activate(xcb_window_t id, uint32_t time)
         return focus(id, time);
     show(client);
     if (auto const* active = find(active_window_); !active || active->monitor != client.monitor)
-        focus_fallback(client.monitor);
+        focus_recent(client.monitor);
 }
 
 // Traversal retains one order of all clients by descending recency. Focus and
@@ -283,9 +247,6 @@ bool State::cycle_focus(bool forward)
     auto candidates = view(focused_monitor_);
     auto size = static_cast<int64_t>(focus_cycle_.size());
     auto current = std::ranges::find(focus_cycle_, active_window_) - focus_cycle_.begin();
-    // Without a current window, the first step lands on either end.
-    if (current == size && forward)
-        current = -1;
     for (int64_t step = 1; step <= size; ++step)
     {
         auto target = focus_cycle_[wrap(current + (forward ? step : -step), focus_cycle_.size())];
@@ -301,12 +262,11 @@ bool State::cycle_focus(bool forward)
     return false;
 }
 
-void State::select_focus(xcb_window_t id, uint32_t time, bool record_user_time)
+void State::select_focus(xcb_window_t id, uint32_t time)
 {
     mutated();
     focus_cycle_.clear();
-    focus_released_ = false;
-    focus_request_ = FocusRequest{ time, record_user_time };
+    focus_choice_ = time;
     if (active_window_ != id)
         LWM_LOG_DEBUG("Focus changed: window={:#x} -> {:#x}", active_window_, id);
     active_window_ = id;
@@ -324,26 +284,24 @@ bool State::settle(uint32_t input_time)
 {
     if (drag_ && !drag_valid())
         end_drag(false);
-    // Repair a selection that lost its client or eligibility, and fill an empty
-    // one unless the user released focus.
-    auto const* active = find(active_window_);
-    if (active ? !focusable(*active) : active_window_ != XCB_NONE || !focus_released_)
+    auto choice = std::exchange(focus_choice_, std::nullopt);
+    // Serial order is meaningless across 2^31 ms, so the latest choice always counts.
+    if (choice && (*choice || input_time))
+        user_time_ = *choice ? *choice : input_time;
+    // LWM's own repair of a selection that was lost or became ineligible is not a choice.
+    if (auto const* active = find(active_window_); !active || !focusable(*active))
         if (auto target = fallback(focused_monitor_); target != active_window_)
-            select_focus(target, 0, false);
-    auto request = std::exchange(focus_request_, std::nullopt);
-    if (request && find(active_window_))
+        {
+            select_focus(target);
+            choice = std::exchange(focus_choice_, std::nullopt);
+        }
+    if (choice && find(active_window_))
     {
         auto& client = edit(active_window_);
         client.mru_order = next_recency_++;
-        // Serial order is meaningless across 2^31 ms, so the latest focus always counts.
-        uint32_t time = request->time ? request->time : input_time;
-        if (request->record_user_time && time)
-            client.user_time = time;
-        if (client.tiled())
-            monitors_[client.monitor].workspaces[client.workspace].preferred_tile = XCB_NONE;
         client.urgency = { };
     }
-    return request.has_value();
+    return choice.has_value();
 }
 
 void State::hover(xcb_window_t window, int16_t x, int16_t y)
@@ -360,8 +318,7 @@ void State::hover(xcb_window_t window, int16_t x, int16_t y)
     if (!monitor || *monitor == focused_monitor_)
         return;
     LWM_LOG_TRACE("Pointer changed monitor: {} -> {}", focused_monitor_, *monitor);
-    focus_monitor(*monitor);
-    focus(XCB_NONE);
+    focus_recent(*monitor);
 }
 
 std::optional<std::pair<int32_t, int32_t>> State::navigate_monitor(int direction, xcb_window_t move)
@@ -377,10 +334,7 @@ std::optional<std::pair<int32_t, int32_t>> State::navigate_monitor(int direction
         focus(move);
     }
     else
-    {
-        focus_monitor(target);
-        focus_fallback(target);
-    }
+        focus_recent(target);
     return config_.focus.warp_cursor_on_monitor_change ? std::optional{ center(destination.geometry) } : std::nullopt;
 }
 
@@ -441,10 +395,10 @@ std::expected<void, std::string> State::relocate(
     client.workspace = workspace;
     if (tiled)
         attach(client, tile_index);
-    bool active = active_window_ == id;
-    if (tiled && !client.iconic && (active || !shows(monitor, workspace)))
-        monitors_[monitor].workspaces[workspace].preferred_tile = id;
-    if (active && in_view(client))
+    // A moved window arrives anew, unless it never asked for focus.
+    if (client.mru_order)
+        client.mru_order = next_recency_++;
+    if (active_window_ == id && in_view(client))
         focus_monitor(monitor);
     return { };
 }
@@ -513,15 +467,17 @@ void State::swap_tile(int offset)
 {
     auto& workspace = monitors_[focused_monitor_].current();
     // Sticky guests belong to other workspaces.
-    auto candidates = view(focused_monitor_);
-    auto tiles = candidates.tiles();
+    auto tiles = view(focused_monitor_).tiles();
     std::erase_if(
         tiles,
         [&](auto id) { return require(id).workspace != monitors_[focused_monitor_].current_workspace; }
     );
-    auto it = std::ranges::find(tiles, candidates.preferred_tile());
-    if (it == tiles.end() || tiles.size() < 2)
+    if (tiles.size() < 2)
         return;
+    // Without an active tile, the most recent one moves.
+    auto it = std::ranges::find(tiles, active_window_);
+    if (it == tiles.end())
+        it = std::ranges::min_element(tiles, [&](auto a, auto b) { return newer(require(a), require(b)); });
     auto other = tiles[wrap((it - tiles.begin()) + offset, tiles.size())];
     if (workspace.layout_strategy == LayoutStrategy::Monocle)
         return focus(other);
@@ -538,9 +494,6 @@ void State::iconic(xcb_window_t id, bool enabled)
     assert(!enabled || is_scratchpad(id));
     auto& c = edit(id);
     c.iconic = enabled;
-    auto& workspace = monitors_[c.monitor].workspaces[c.workspace];
-    if (enabled && workspace.preferred_tile == id)
-        workspace.preferred_tile = XCB_NONE;
     // Restoring a fullscreen client makes it the preferred owner again.
     if (!enabled && c.fullscreen())
         request_fullscreen(id);
@@ -623,7 +576,7 @@ std::expected<bool, std::string> State::switch_workspace(size_t monitor, size_t 
     m.previous_workspace = m.current_workspace;
     m.current_workspace = workspace;
     if (monitor == focused_monitor_)
-        focus_fallback(monitor);
+        focus_recent(monitor);
     return true;
 }
 
@@ -748,14 +701,14 @@ void State::rebind(bool heads_changed)
             target.previous_workspace = std::min(source->previous_workspace, last);
             target.workspaces = std::move(source->workspaces);
             for (size_t w = count; w < target.workspaces.size(); ++w)
-                merge_membership(target.workspaces[last], target.workspaces[w]);
+                target.workspaces[last].windows.append_range(target.workspaces[w].windows);
         }
         target.workspaces.resize(count, initial);
     }
     for (auto const& [source, destination] : std::views::zip(monitors_, destinations))
         if (!destination)
             for (size_t w = 0; w < source.workspaces.size(); ++w)
-                merge_membership(monitors.front().workspaces[std::min(w, last)], source.workspaces[w]);
+                monitors.front().workspaces[std::min(w, last)].windows.append_range(source.workspaces[w].windows);
     focused_monitor_ = destinations.empty() ? 0 : destinations[focused_monitor_].value_or(0);
     monitors_ = std::move(monitors);
     for (auto& [id, c] : clients_)
@@ -784,7 +737,6 @@ restart::Snapshot State::snapshot() const
     std::ranges::sort(snapshot.fixtures, {}, &Fixture::order);
     snapshot.focused_monitor = focused_monitor_;
     snapshot.active = active_window_;
-    snapshot.focus_released = focus_released_;
     snapshot.monitors = monitors_;
     snapshot.heads = std::ranges::to<std::vector>(topology_.outputs | std::views::transform(&Topology::Output::name));
     for (auto const* client : clients_by_order()) snapshot.clients.push_back(*client);

@@ -174,8 +174,7 @@ public:
     xcb_window_t active_window() const { return active_window_; }
     size_t focused_monitor() const { return focused_monitor_; }
     // Focus shows an iconic client and selects its workspace. Unknown clients and
-    // clients without input or WM_TAKE_FOCUS are refused; NONE releases focus until a
-    // later choice, which settling does not override.
+    // clients without input or WM_TAKE_FOCUS are refused.
     void focus(xcb_window_t id, uint32_t time = 0);
     // Activation shows any client the same way and focuses it if it accepts focus;
     // otherwise focus stays with, or falls back to, a window on its monitor.
@@ -185,11 +184,10 @@ public:
     // Focus the adjacent monitor or move a client there. Return the pointer
     // destination only when navigation calls for a warp.
     std::optional<std::pair<int32_t, int32_t>> navigate_monitor(int direction, xcb_window_t move = XCB_NONE);
-    // Outside drags, focus follows the pointer into visible clients; elsewhere
-    // the pointer selects the monitor under it and releases focus there.
+    // Outside drags, focus follows the pointer into visible clients and, where there
+    // is none, onto the monitor under it.
     void hover(xcb_window_t window, int16_t x, int16_t y);
-    // Automatic focus on a monitor: the current tile, sticky tiles, then floating
-    // clients by recency.
+    // The most recently used or arrived window that can hold focus on a monitor.
     xcb_window_t fallback(size_t monitor) const;
     // Settle one operation: end a drag whose context changed, then resolve
     // eligibility, recency and user time for the final focus. input_time is the
@@ -198,7 +196,7 @@ public:
 
     // Placement and mode
     // Moving the active client follows a shown destination or chooses replacement
-    // focus on the source monitor. Hidden destinations remember tile preference.
+    // focus on the source monitor.
     std::expected<void, std::string> relocate(
         xcb_window_t id,
         size_t monitor,
@@ -316,12 +314,6 @@ public:
     void thaw() { frozen_ = false; }
 
 private:
-    struct FocusRequest
-    {
-        uint32_t time;
-        bool record_user_time;
-    };
-
     Config config_;
     Topology topology_; ///< Server order supplies Xinerama head indices
     Clients clients_;
@@ -331,9 +323,9 @@ private:
     std::vector<xcb_window_t> scratchpad_pool_;
     xcb_window_t active_window_ = XCB_NONE;
     size_t focused_monitor_ = 0;
-    std::optional<FocusRequest> focus_request_;
+    std::optional<uint32_t> focus_choice_; ///< A focus to commit, with its timestamp or zero for the latest input
+    uint32_t user_time_ = 0;               ///< When the user last chose a window
     std::vector<xcb_window_t> focus_cycle_;
-    bool focus_released_ = false; ///< Focus was deliberately cleared, not left without a candidate
     std::optional<Drag> drag_;
     uint64_t next_order_ = 0;
     uint64_t next_recency_ = 1;
@@ -390,8 +382,6 @@ private:
         }
         bool focusable(Client const& client) const { return accepts_focus(client) && visible(client); }
         std::vector<xcb_window_t> tiles() const;
-        // Destination preference, then recency, then reverse membership order.
-        xcb_window_t preferred_tile() const;
     };
     View view(size_t monitor) const { return { *this, monitor, fullscreen_owner(monitor) }; }
     template <typename Eligible>
@@ -411,8 +401,8 @@ private:
 
     // Focus and client state
     void show(Client const& client);
-    void select_focus(xcb_window_t id, uint32_t time = 0, bool record_user_time = true);
-    void focus_fallback(size_t monitor, bool record_user_time = true);
+    void select_focus(xcb_window_t id, uint32_t time = 0);
+    void focus_recent(size_t monitor);
 
     // Scratchpads
     auto* slot(this auto& self, std::string_view name)

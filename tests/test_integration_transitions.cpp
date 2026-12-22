@@ -254,8 +254,8 @@ apply = { fullscreen = true }
     request_state(conn, second.root, StateAction::remove, fullscreen);
     observe_title_after_events(conn, first.child);
     expect_families(first, second);
-    REQUIRE(wait_for_active_window(conn, first.root));
-    REQUIRE(wait_for_x_input_focus(conn, first.root));
+    REQUIRE(wait_for_active_window(conn, first.child));
+    REQUIRE(wait_for_x_input_focus(conn, first.child));
 }
 
 TEST_CASE(

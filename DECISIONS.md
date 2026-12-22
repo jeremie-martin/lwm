@@ -364,3 +364,16 @@ that had mapped maximized made it fill the workarea. The flags now live in
 maximize is not advertised while tiled. Lost: a maximize requested while tiled no longer
 takes effect when the window is floated later. This settles the question left open on
 2026-10-06.
+
+## Return focus to what was used last (2026-12-22)
+
+Automatic focus preferred tiles, then sticky tiles, then floating windows, each with its
+own order, plus a preferred tile per workspace for windows moved out of sight. Closing a
+dialog or hiding a scratchpad while working in a floating window therefore jumped to a
+tile. One recency order of last use or arrival now decides everywhere and replaces the
+preferred tile. Crossing a gap onto another monitor used to clear focus on purpose, with a
+flag to keep it cleared; going to a monitor by any route now focuses its last used window,
+whose border can flash as the pointer crosses. One time of the user's last choice replaces
+a time per client, so closing a window no longer makes an older application request valid.
+Kept deliberately: any pointer motion over a window focuses it, even right after the
+keyboard moved focus elsewhere.

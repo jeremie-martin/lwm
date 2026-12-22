@@ -227,6 +227,8 @@ struct WindowObservation
     std::optional<uint32_t> desktop;         ///< _NET_WM_DESKTOP, including STICKY_DESKTOP
     WindowStates states;                     ///< _NET_WM_STATE
     bool urgent = false;                     ///< WM_HINTS urgency
+    xcb_window_t user_time_window = XCB_NONE; ///< Where the application keeps its user time, for the shell
+    bool unfocused = false;                  ///< _NET_WM_USER_TIME 0: maps without taking focus
     std::optional<FullscreenMonitors> fullscreen_monitors;
     bool mapped = false;              ///< Observed X mapping for shell publication
     std::optional<Geometry> geometry; ///< Current server rectangle
@@ -296,7 +298,7 @@ struct ClientIntent
     bool borderless = false;
     bool desktop_pinned = false;
     std::optional<FullscreenMonitors> fullscreen_monitors;
-    uint64_t mru_order = 0; ///< Completed focus recency; zero means never focused
+    uint64_t mru_order = 0; ///< Rank of the last focus or arrival; zero for a window that asked for no focus
     uint64_t order = 0; ///< Registration rank shared by clients and fixtures
     // Fullscreen claim rank; zero means not fullscreen. The newest claim in view
     // owns its monitor (_NET_WM_STATE_FULLSCREEN).
@@ -328,7 +330,6 @@ struct Client : ClientIntent, WindowProperties
 
     bool sticky = false;         ///< _NET_WM_STATE_STICKY
     bool modal = false;          ///< _NET_WM_STATE_MODAL
-    uint32_t user_time = 0;      ///< Latest explicit focus time LWM recorded
 
     /// Actions of the rule matched at the last manage, metadata change, or
     /// reload. Metadata changes apply a rule only when this result changes.
@@ -381,7 +382,6 @@ inline std::optional<LayoutStrategy> parse_layout_strategy(std::string_view name
 struct Workspace
 {
     std::vector<xcb_window_t> windows;
-    xcb_window_t preferred_tile = XCB_NONE; ///< Destination preference; actual tiled focus clears it
 
     LayoutStrategy layout_strategy = LayoutStrategy::MasterStack;
     std::map<uint32_t, double> split_ratios; ///< Keyed by split index; absent splits take the default

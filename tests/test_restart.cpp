@@ -26,7 +26,7 @@ restart::Snapshot sample()
     snapshot.monitors = { test::monitor("M0", 0, 2), test::monitor("M1", 1000, 1) };
     snapshot.monitors[0].current_workspace = 1;
     snapshot.monitors[0].workspaces[0] = {
-        { 0x100 }, XCB_NONE, LayoutStrategy::Monocle,
+        { 0x100 }, LayoutStrategy::Monocle,
         { { 0, 0.25 }, { 40, 0.75 } }
     };
     snapshot.clients = {
@@ -168,7 +168,6 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
     CHECK(workspace.windows == source.monitors()[0].workspaces[0].windows);
     CHECK(workspace.layout_strategy == LayoutStrategy::Monocle);
     CHECK(workspace.split_ratios.at(0) == 0.3);
-    CHECK(workspace.preferred_tile == XCB_NONE);
     CHECK(target.monitors()[1].current_workspace == 2);
     CHECK(target.monitors()[1].previous_workspace == 0);
     CHECK(target.scratchpad_claim(2)->name == "term");
@@ -181,10 +180,10 @@ TEST_CASE("Restart wire schema directly represents domain values", "[restart][co
 {
     // Independent literal input: no production encoder constructs this fixture.
     auto document = nlohmann::json::parse(R"({
-        "focused_monitor": 0, "active": 0, "focus_released": false,
+        "focused_monitor": 0, "active": 0,
         "monitors": [{"name": "M", "geometry": {"x": 0, "y": 0, "width": 100, "height": 80},
             "current_workspace": 0, "previous_workspace": 0, "workspaces": [{"layout_strategy": "MasterStack", "split_ratios": {},
-            "windows": [7], "preferred_tile": 0}]}],
+            "windows": [7]}]}],
         "heads": ["M"],
         "clients": [{"id": 7, "monitor": 0, "workspace": 0,
             "mode": {"TiledMode": {"floating": null}},
@@ -370,7 +369,6 @@ TEST_CASE("Restart rebinding matches live output reconciliation", "[restart][sta
         for (size_t w = 0; w < expected.workspaces.size(); ++w)
         {
             CHECK(actual.workspaces[w].windows == expected.workspaces[w].windows);
-            CHECK(actual.workspaces[w].preferred_tile == expected.workspaces[w].preferred_tile);
             CHECK(actual.workspaces[w].layout_strategy == expected.workspaces[w].layout_strategy);
             CHECK(actual.workspaces[w].split_ratios == expected.workspaces[w].split_ratios);
         }
@@ -662,9 +660,7 @@ TEST_CASE("Restart rejects inconsistent workspace graphs before restoration", "[
     SECTION("Fixture in tiled membership") { workspace.windows.push_back(0x400); }
     SECTION("Floating client in tiled membership") { snapshot.monitors[1].workspaces[0].windows.push_back(0x200); }
     SECTION("Missing tile") { workspace.windows.clear(); }
-    SECTION("Hidden preference") { workspace.preferred_tile = 0x100; }
     SECTION("Wrong placement") { snapshot.clients[0].workspace = 1; }
-    SECTION("Preference outside membership") { workspace.preferred_tile = 0x200; }
     CHECK_FALSE(restart::decode(restart::encode(snapshot)));
 }
 
@@ -866,7 +862,7 @@ TEST_CASE("Restart ranks leave room for adoption and subsequent interactions", "
     CHECK_FALSE(invariants::validate(target));
 }
 
-TEST_CASE("Restart preserves released focus and pending close requests", "[restart][state][focus]")
+TEST_CASE("Restart repairs an empty selection and preserves pending close requests", "[restart][state][focus]")
 {
     auto source = test::state();
     add(source, 1);
@@ -874,27 +870,17 @@ TEST_CASE("Restart preserves released focus and pending close requests", "[resta
     source.settle();
     CHECK_FALSE(source.close(1, true));
     CHECK_FALSE(source.close(2, true));
-    source.focus(XCB_NONE);
-    source.settle();
-    REQUIRE(source.active_window() == XCB_NONE);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
+    snapshot->active = XCB_NONE;
     auto target = test::state();
     target.restore(*snapshot);
     target.adopt({ test::observe(source.require(1)), { .id = 2, .properties = { .type = WindowType::Dock } } });
     target.settle();
-    CHECK(target.active_window() == XCB_NONE);
+    CHECK(target.active_window() == 1);
     CHECK(target.close(1, true));
     CHECK(target.close(2, true));
     CHECK_FALSE(invariants::validate(target));
-
-    // Without a saved release, an empty selection is repaired.
-    snapshot->focus_released = false;
-    auto repaired = test::state();
-    repaired.restore(*snapshot);
-    repaired.adopt({ test::observe(source.require(1)) });
-    repaired.settle();
-    CHECK(repaired.active_window() == 1);
 }
 
 TEST_CASE("Only saved LWM intent restores hiding during adoption", "[restart][state][scratchpad]")

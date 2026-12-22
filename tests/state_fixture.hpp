@@ -142,6 +142,7 @@ inline Client const& add(State& state, xcb_window_t id, ClientSpec spec = { })
     client.monitor = spec.monitor;
     client.workspace = spec.workspace;
     client.order = state.next_order();
+    client.mru_order = state.next_recency();
     if (spec.floating)
         client.mode = FloatingMode{ spec.geometry };
     else

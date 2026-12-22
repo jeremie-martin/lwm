@@ -69,6 +69,10 @@ void decode(Connection const& conn, xcb_atom_t property, xproperty::Reply const&
         if (sized && field(4) > 0)
             window.size_hints.height = geometry_extent(field(4));
     }
+    else if (property == e._NET_WM_USER_TIME)
+        window.unfocused = xproperty::scalar(reply, XCB_ATOM_CARDINAL) == 0;
+    else if (property == e._NET_WM_USER_TIME_WINDOW)
+        window.user_time_window = xproperty::scalar(reply, XCB_ATOM_WINDOW).value_or(XCB_NONE);
     else if (property == e._NET_WM_DESKTOP)
         window.desktop = xproperty::scalar(reply, XCB_ATOM_CARDINAL);
     else if (property == e._NET_WM_STATE)
@@ -105,8 +109,12 @@ public:
     // Decoders check the type; no property LWM understands needs more than 8 KiB.
     void request(WindowObservation& window, std::initializer_list<xcb_atom_t> properties)
     {
-        for (auto property : properties)
-            pending_.push_back({ window, property, xproperty::request(conn_.get(), window.id, property) });
+        for (auto property : properties) request(window, window.id, property);
+    }
+    // Some properties live on another window that the application names.
+    void request(WindowObservation& window, xcb_window_t source, xcb_atom_t property)
+    {
+        pending_.push_back({ window, property, xproperty::request(conn_.get(), source, property) });
     }
     void receive()
     {
@@ -222,9 +230,15 @@ std::vector<WindowObservation> WindowManager::observe(std::span<xcb_window_t con
               XCB_ATOM_WM_HINTS,
               XCB_ATOM_WM_NORMAL_HINTS,
               e.WM_PROTOCOLS,
-              e._NET_WM_FULLSCREEN_MONITORS }
+              e._NET_WM_FULLSCREEN_MONITORS,
+              e._NET_WM_USER_TIME,
+              e._NET_WM_USER_TIME_WINDOW }
         );
     }
+    reads.receive();
+    for (auto const& frame : frames)
+        if (auto source = frame.window.user_time_window; source != XCB_NONE)
+            reads.request(frame.window, source, e._NET_WM_USER_TIME);
     reads.receive();
     for (auto const& [window, own, parent] : frames)
     {
