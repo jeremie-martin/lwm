@@ -102,7 +102,7 @@ TEST_CASE("Identical topology preserves interaction context and revision", "[hot
     }
     SECTION("window move remains grabbed in the model")
     {
-        state.begin_drag(State::Grip{ 3, floating::ResizeEdge::None }, 600, 100, 1);
+        test::hold(state, 3, 600, 100);
         state.drag_to(650, 150);
         state.settle();
         auto revision = state.revision();
@@ -118,7 +118,7 @@ TEST_CASE("Identical topology preserves interaction context and revision", "[hot
     {
         auto hit = state.split_at(500, 400);
         REQUIRE(hit);
-        state.begin_drag(*hit, 500, 400, 1);
+        state.begin_drag({ *hit, 500, 400, 1 });
         state.settle();
         auto revision = state.revision();
         test::outputs(state, { test::output("M0") });
@@ -138,18 +138,16 @@ TEST_CASE("Root extent changes reconcile only the workarea-dependent interaction
     test::add(state, 2);
     state.insert_fixture(9, WindowRole::Dock, DockStrut{ .right = { 100 } });
     REQUIRE(state.working_area(state.monitors()[0]).width == 900);
-    bool split = true;
-    SECTION("split drag depends on its captured workarea")
+    SECTION("split drag follows the pointer in the new workarea")
     {
         auto hit = state.split_at(450, 400);
         REQUIRE(hit);
-        state.begin_drag(*hit, 450, 400, 1);
+        state.begin_drag({ *hit, 450, 400, 1 });
     }
     SECTION("floating drag retains its unchanged window context")
     {
-        split = false;
         state.floating(1, true);
-        state.begin_drag(State::Grip{ 1, floating::ResizeEdge::None }, 100, 100, 1);
+        test::hold(state, 1, 100, 100);
     }
     state.settle();
     // This extent does not move the reservation's right boundary.
@@ -163,7 +161,12 @@ TEST_CASE("Root extent changes reconcile only the workarea-dependent interaction
     CHECK(state.working_area(state.monitors()[0]).width == 1000);
     CHECK(state.revision() > revision);
     state.settle();
-    CHECK(bool(state.drag()) == !split);
+    REQUIRE(state.drag());
+    if (std::holds_alternative<State::SplitDrag>(state.drag()->operation))
+    {
+        state.drag_to(700, 400);
+        CHECK(state.split_at(700, 400));
+    }
 }
 
 TEST_CASE("Monitor commands return a warp only for enabled navigation across outputs", "[hotplug][monitor][focus]")
@@ -191,7 +194,7 @@ TEST_CASE("Renumbering heads drops hints without disturbing workspace or drag st
     auto state = test::state(2);
     test::add_floating(state, 1);
     state.fullscreen_monitors(1, FullscreenMonitors{ 0, 0, 0, 0 });
-    state.begin_drag(State::Grip{ 1, floating::ResizeEdge::None }, 20, 20, 1);
+    test::hold(state, 1, 20, 20);
     state.settle();
     REQUIRE(state.drag());
     auto graph = state.monitors();

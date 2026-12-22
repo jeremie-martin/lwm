@@ -40,6 +40,11 @@ Arrangement State::arrange(size_t count, Monitor const& monitor, Workspace const
     );
 }
 
+Arrangement State::arrangement(size_t monitor) const
+{
+    return arrange(view(monitor).tiles().size(), monitors_[monitor], monitors_[monitor].current());
+}
+
 std::vector<State::Projected> State::project() const
 {
     std::vector<Projected> result;

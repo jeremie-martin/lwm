@@ -328,14 +328,15 @@ siblings.
 `press()` interprets a button press: mouse bindings, click-to-focus, and gap clicks
 that resize a split or, on a double or Ctrl click, reset it. Double-click identity
 includes the output name, workspace and split address. It reports whether the
-client still receives the click and which interaction to begin; `moveresize()` does the
-same for `_NET_WM_MOVERESIZE`. A drag is either a window move/resize or a split resize.
-Domain changes (focus, floating conversion, leaving maximize) start in `begin_drag()`,
-only after the shell holds the grab.
+client still receives the click and returns the drag to begin; `moveresize()` does the
+same for `_NET_WM_MOVERESIZE`. `begin_drag()` focuses a held window once the shell holds
+the grab; nothing else changes until the pointer moves. A drag records only what the
+pointer holds and where: a window, its edges and the frame displayed at the press, or a
+split and the pointer's offset from it. `drag_to()` acts on the layout as it is then.
 Floating drags change normal geometry; a tiled move is a preview until release, when
 the drop slot is translated into a membership index without reordering hidden members
-or sticky guests. A drag ends when its client's eligibility or the captured split
-context changes, and on reload, topology change and restart.
+or sticky guests. A drag ends when its window can no longer be seen or becomes
+fullscreen, when its split or workspace is gone, and on topology change and restart.
 
 Named scratchpad slots are empty, launch-pending or claimed; the pool is an ordered
 list whose last entry is the recall target. Both hold ordinary clients and hide them

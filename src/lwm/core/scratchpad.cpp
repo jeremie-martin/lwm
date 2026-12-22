@@ -56,7 +56,7 @@ bool State::pool_scratchpad(xcb_window_t id)
 void State::stash(xcb_window_t id)
 {
     auto const& client = require(id);
-    if (client.fullscreen() || client.iconic || drag_ || !pool_scratchpad(id))
+    if (client.fullscreen() || client.iconic || !pool_scratchpad(id))
         return;
     LWM_LOG_DEBUG("Stashing window {:#x} to scratchpad pool", id);
     iconic(id, true);

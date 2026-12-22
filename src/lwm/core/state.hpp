@@ -26,48 +26,35 @@ public:
     using Clients = std::unordered_map<xcb_window_t, Client>;
     using Fixtures = std::unordered_map<xcb_window_t, Fixture>;
 
-    // A pointer interaction. The shell holds the pointer grab while one exists.
+    // A pointer interaction, from a press or an application's request until release.
+    // It names what the pointer holds; everything else is read as it is when the
+    // pointer moves. The shell holds the pointer grab while State has one.
     struct WindowDrag
     {
         xcb_window_t window;
-        bool tiled;
+        floating::ResizeEdge edges; ///< None moves
+        Geometry start;             ///< The frame displayed when the pointer took hold
+    };
+    struct SplitDrag
+    {
         size_t monitor;
         size_t workspace;
-        Geometry start_geometry;
-        floating::ResizeEdge edges;
-    };
-    struct SplitHit
-    {
         Split split;
-        size_t monitor;
-    };
-    struct SplitDrag : SplitHit
-    {
-        size_t workspace;
-        Geometry area;
-        LayoutStrategy strategy;
-        std::vector<xcb_window_t> participants;
+        int32_t offset; ///< From the split to the pointer, along the divided axis
     };
     struct Drag
     {
         std::variant<WindowDrag, SplitDrag> operation;
         int16_t start_x, start_y;
-        int16_t last_x, last_y;
         uint8_t button; ///< Zero accepts any release (unspecified EWMH button)
-        int32_t dx() const { return last_x - start_x; }
-        int32_t dy() const { return last_y - start_y; }
+        int16_t x = start_x, y = start_y;
+        int32_t dx() const { return x - start_x; }
+        int32_t dy() const { return y - start_y; }
     };
-    // An interaction to begin once the shell holds the pointer.
-    struct Grip
-    {
-        xcb_window_t window;
-        floating::ResizeEdge edges;
-    };
-    using Interaction = std::variant<Grip, SplitHit>;
     struct Press
     {
-        bool consumed; ///< The client does not receive the click
-        std::optional<Interaction> interaction;
+        bool consumed;                   ///< The client does not receive the click
+        std::optional<Drag> drag;        ///< To begin once the shell holds the pointer
         std::optional<Action> action;    ///< A binding's action, run after this press
         xcb_window_t subject = XCB_NONE; ///< The client that action targets; none over no client
     };
@@ -284,24 +271,24 @@ public:
     void scratchpad_pending(std::string_view name, bool pending);
     bool pool_scratchpad(xcb_window_t id);
     // Hide the client in the pool. Claims, fullscreen and iconic clients are left
-    // alone, and nothing is stashed during a drag.
+    // alone.
     void stash(xcb_window_t id);
     // Recall or focus the pool target; an active local target rotates the pool.
     void cycle_scratchpad_pool();
 
-    // Pointer interactions. Domain changes start only after the shell acquires
-    // the grab; a drag ends when its client or split context stops existing.
+    // Pointer interactions. A click that never moves changes nothing but focus.
     std::optional<Drag> const& drag() const { return drag_; }
     // A button press on a window (NONE for bare root): mouse bindings, click to
     // focus, and gap clicks that resize or (double or Ctrl click) reset a split.
     Press press(xcb_window_t window, int16_t x, int16_t y, uint8_t button, uint16_t modifiers, uint32_t time);
     // _NET_WM_MOVERESIZE moves or resizes floating clients; cancel ends the same window's drag.
-    std::optional<Interaction> moveresize(xcb_window_t id, floating::ResizeEdge edges) const;
+    std::optional<Drag>
+    moveresize(xcb_window_t id, floating::ResizeEdge edges, int16_t x, int16_t y, uint8_t button) const;
     void cancel_moveresize(xcb_window_t id);
-    void begin_drag(Interaction const& interaction, int16_t x, int16_t y, uint8_t button);
-    std::optional<SplitHit> split_at(int16_t x, int16_t y) const;
+    void begin_drag(Drag const& drag);
+    std::optional<SplitDrag> split_at(int16_t x, int16_t y) const;
     void drag_to(int16_t x, int16_t y);
-    // Commit applies a tiled drop; a split drag's ratio is already applied.
+    // Commit drops a moved tile into the slot under the pointer.
     void end_drag(bool commit);
     // The initiating button's release, or any for a zero button, drops the drag at the pointer.
     void release(int16_t x, int16_t y, uint8_t button);
@@ -367,6 +354,8 @@ private:
 
     // Views and geometry
     Arrangement arrange(size_t count, Monitor const& monitor, Workspace const& workspace) const;
+    // The tiles a monitor shows now.
+    Arrangement arrangement(size_t monitor) const;
     bool shows(size_t monitor, size_t workspace) const;
     // One monitor for the duration of a read. Parent paths can cross monitors.
     struct View
@@ -428,7 +417,6 @@ private:
         size_t workspace;
     };
     std::optional<GapClick> gap_click_; ///< The last gap click, for double clicks
-    bool can_drag(xcb_window_t id) const;
     bool drag_valid() const;
     std::optional<Geometry> drag_preview(Client const& client) const;
 };

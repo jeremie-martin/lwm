@@ -107,6 +107,12 @@ inline void focus_hints(State& state, xcb_window_t id, bool input, bool take_foc
     describe(state, id, [&](auto& p) { p.accepts_input = input, p.supports_take_focus = take_focus; });
 }
 
+// Holds a window as a mouse binding would, at a point, by some edges or none to move it.
+inline void hold(State& state, xcb_window_t id, int16_t x, int16_t y, floating::ResizeEdge edges = floating::ResizeEdge::None)
+{
+    state.begin_drag({ State::WindowDrag{ id, edges, state.frame(state.require(id)) }, x, y, 1 });
+}
+
 // Application observations for restart tests carry no private WM intent.
 inline WindowObservation observe(Client const& client, std::optional<uint32_t> desktop = std::nullopt)
 {

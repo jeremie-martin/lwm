@@ -302,13 +302,13 @@ TEST_CASE("Settling cancels an invalidated drag and repairs focus", "[focus][sta
     state.focus(1);
     SECTION("Window drag")
     {
-        state.begin_drag(State::Grip{ 1, floating::ResizeEdge::None }, 100, 100, 1);
+        test::hold(state, 1, 100, 100);
     }
     SECTION("Split drag")
     {
         auto split = state.split_at(500, 400);
         REQUIRE(split);
-        state.begin_drag(*split, 500, 400, 1);
+        state.begin_drag({ *split, 500, 400, 1 });
     }
     REQUIRE(state.drag());
     state.fullscreen(2, true);

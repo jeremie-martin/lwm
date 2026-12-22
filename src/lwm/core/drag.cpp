@@ -1,17 +1,11 @@
-// Pointer interactions. A floating drag changes normal geometry as it moves;
-// a tiled move is a presentation preview until release; a split drag changes
-// the captured split's ratio.
+// Pointer interactions. A floating drag changes normal geometry as it moves; a tiled
+// move is a presentation preview until release; a split follows the pointer. Each
+// motion acts on the current layout, so nothing about it is captured or kept in step.
 
 #include "state.hpp"
 #include "lwm/config/config.hpp"
 
 namespace lwm {
-
-bool State::can_drag(xcb_window_t id) const
-{
-    auto const* client = find(id);
-    return !drag_ && client && visible(*client) && !client->fullscreen();
-}
 
 State::Press State::press(xcb_window_t window, int16_t x, int16_t y, uint8_t button, uint16_t modifiers, uint32_t time)
 {
@@ -35,17 +29,20 @@ State::Press State::press(xcb_window_t window, int16_t x, int16_t y, uint8_t but
                 return { true };
             return { true, std::nullopt, *action, client ? window : xcb_window_t{ XCB_NONE } };
         }
-        // Tiled and root clicks prefer a split; otherwise resize a floating
-        // window or convert a tile once the pointer is held.
+        // Tiled and root clicks prefer a split; otherwise resize the window from the
+        // corner nearest the pointer.
         bool resize = std::get<MouseGrip>(binding->second) == MouseGrip::Resize;
         if (resize && (!client || client->tiled()))
-            if (auto hit = split_at(x, y))
-                return { true, *hit };
+            if (auto split = split_at(x, y))
+                return { true, Drag{ *split, x, y, button } };
+        if (client && client->fullscreen())
+            return { true };
         if (client)
         {
-            if (client->fullscreen())
-                return { true };
-            return { true, Grip{ window, resize ? Edge::Right | Edge::Bottom : Edge::None } };
+            auto displayed = frame(*client);
+            auto [middle_x, middle_y] = center(displayed);
+            auto corner = (x < middle_x ? Edge::Left : Edge::Right) | (y < middle_y ? Edge::Top : Edge::Bottom);
+            return { true, Drag{ WindowDrag{ window, resize ? corner : Edge::None, displayed }, x, y, button } };
         }
     }
     // Ordinary clicks focus the client and still reach it.
@@ -69,123 +66,103 @@ State::Press State::press(xcb_window_t window, int16_t x, int16_t y, uint8_t but
         elapsed > 0 && elapsed < 400 && previous->split == hit->split.index && previous->output == monitor.name
         && previous->workspace == monitor.current_workspace;
     if (!double_click && !(modifiers & XCB_MOD_MASK_CONTROL))
-        return { true, *hit };
+        return { true, Drag{ *hit, x, y, button } };
     if (monitor.current().split_ratios.erase(hit->split.index))
         mutated();
     gap_click_.reset();
     return { true };
 }
 
-std::optional<State::Interaction> State::moveresize(xcb_window_t id, floating::ResizeEdge edges) const
+std::optional<State::Drag>
+State::moveresize(xcb_window_t id, floating::ResizeEdge edges, int16_t x, int16_t y, uint8_t button) const
 {
     auto const* client = find(id);
-    if (!client || client->tiled() || !can_drag(id))
+    if (drag_ || !client || client->tiled() || client->fullscreen() || !visible(*client))
         return std::nullopt;
-    return Grip{ id, edges };
+    return Drag{ WindowDrag{ id, edges, frame(*client) }, x, y, button };
 }
 
 void State::cancel_moveresize(xcb_window_t id)
 {
-    if (auto const* move = drag_ ? std::get_if<WindowDrag>(&drag_->operation) : nullptr; move && move->window == id)
+    if (auto const* held = drag_ ? std::get_if<WindowDrag>(&drag_->operation) : nullptr; held && held->window == id)
         end_drag(false);
 }
 
-void State::begin_drag(Interaction const& interaction, int16_t x, int16_t y, uint8_t button)
+void State::begin_drag(Drag const& drag)
 {
-    if (auto const* grip = std::get_if<Grip>(&interaction))
-    {
-        auto [id, edges] = *grip;
-        if (!can_drag(id))
-            return;
-        focus(id);
-        auto const& client = require(id);
-        // A tiled resize away from a split becomes a floating resize, and a
-        // maximized client leaves maximize where it is displayed.
-        if (client.tiled() && edges != floating::ResizeEdge::None)
-            floating(id, true);
-        else if (auto const* mode = floating_mode(client); mode && mode->maximized())
-        {
-            geometry(id, frame(client));
-            maximize(id, false, false);
-        }
-        WindowDrag drag{ id, client.tiled(), client.monitor, client.workspace, normal_geometry(client), edges };
-        drag_ = Drag{ drag, x, y, x, y, button };
-        return;
-    }
-    auto const& hit = std::get<SplitHit>(interaction);
     if (drag_)
         return;
-    auto const& monitor = monitors_[hit.monitor];
-    SplitDrag drag{ hit,
-                    monitor.current_workspace,
-                    working_area(monitor),
-                    monitor.current().layout_strategy,
-                    view(hit.monitor).tiles() };
-    drag_ = Drag{ drag, x, y, x, y, button };
+    if (auto const* held = std::get_if<WindowDrag>(&drag.operation))
+        focus(held->window);
+    drag_ = drag;
 }
 
-std::optional<State::SplitHit> State::split_at(int16_t x, int16_t y) const
+std::optional<State::SplitDrag> State::split_at(int16_t x, int16_t y) const
 {
-    auto index = monitor_at(monitors_, x, y);
-    if (!index)
+    auto monitor = monitor_at(monitors_, x, y);
+    if (!monitor)
         return std::nullopt;
-    auto const& monitor = monitors_[*index];
-    auto arrangement = arrange(view(*index).tiles().size(), monitor, monitor.current());
-    return arrangement.split_at(x, y, static_cast<int32_t>(config_.layout.resize_grab_threshold))
-        .transform([&](Split const& split) { return SplitHit{ split, *index }; });
+    auto split = arrangement(*monitor).split_at(x, y, static_cast<int32_t>(config_.layout.resize_grab_threshold));
+    if (!split)
+        return std::nullopt;
+    int32_t offset = (split->horizontal() ? x : y) - split->position;
+    return SplitDrag{ *monitor, monitors_[*monitor].current_workspace, *split, offset };
 }
 
 void State::drag_to(int16_t x, int16_t y)
 {
-    if (!drag_)
+    if (!drag_ || (x == drag_->x && y == drag_->y))
         return;
-    drag_->last_x = x;
-    drag_->last_y = y;
-    if (auto* window = std::get_if<WindowDrag>(&drag_->operation))
+    mutated();
+    drag_->x = x;
+    drag_->y = y;
+    if (auto const* held = std::get_if<SplitDrag>(&drag_->operation))
     {
-        if (window->tiled)
-        {
-            // The tile preview is presentation only; membership changes on release.
-            mutated();
-            return;
-        }
-        auto const* client = find(window->window);
-        if (!client || client->tiled() != window->tiled)
-        {
-            end_drag(false);
-            return;
-        }
-        auto rectangle = floating::drag_geometry(window->start_geometry, drag_->dx(), drag_->dy(), window->edges);
-        request_geometry(window->window, rectangle);
-        window->monitor = client->monitor;
-        window->workspace = client->workspace;
+        auto split = arrangement(held->monitor).splits.at(held->split.index);
+        int32_t distance = (split.horizontal() ? x : y) - held->offset - split.position;
+        if (distance && split.extent > 0)
+            ratio(held->monitor, split.index, split.ratio + static_cast<double>(distance) / split.extent);
         return;
     }
-    auto const& resize = std::get<SplitDrag>(drag_->operation);
-    auto const& split = resize.split;
-    if (split.extent <= 0)
-        return;
-    int32_t delta = split.horizontal() ? drag_->dx() : drag_->dy();
-    // Validation guarantees the resized workspace is still current.
-    ratio(resize.monitor, split.index, split.ratio + static_cast<double>(delta) / split.extent);
+    auto& held = std::get<WindowDrag>(drag_->operation);
+    auto const& client = require(held.window);
+    bool moving = held.edges == floating::ResizeEdge::None;
+    // Resizing a tile floats it where it is displayed.
+    if (client.tiled() && !moving)
+        floating(held.window, true);
+    auto const* mode = floating_mode(client);
+    if (!mode)
+        return; // A tile previews its move; membership changes on release.
+    if (mode->maximized())
+    {
+        // Moving restores the normal size around the same relative point; resizing
+        // starts from the maximized rectangle.
+        if (moving)
+        {
+            auto along = [](int32_t pointer, int32_t origin, int32_t from, int32_t to)
+            { return geometry_coordinate(pointer - int64_t{ pointer - origin } * to / from); };
+            auto const& [left, top, width, height] = held.start;
+            held.start = { along(drag_->start_x, left, width, mode->geometry.width),
+                           along(drag_->start_y, top, height, mode->geometry.height),
+                           mode->geometry.width,
+                           mode->geometry.height };
+        }
+        maximize(held.window, false, false);
+    }
+    request_geometry(held.window, floating::drag_geometry(held.start, drag_->dx(), drag_->dy(), held.edges));
 }
 
+// The window can still be held, or the split still exists where it was taken.
 bool State::drag_valid() const
 {
-    if (auto const* window = std::get_if<WindowDrag>(&drag_->operation))
+    if (auto const* held = std::get_if<WindowDrag>(&drag_->operation))
     {
-        auto const* client = find(window->window);
-        auto const* floating = client ? floating_mode(*client) : nullptr;
-        return client && client->tiled() == window->tiled && visible(*client) && !client->fullscreen()
-            && !(floating && floating->maximized())
-            && client->monitor == window->monitor && client->workspace == window->workspace;
+        auto const* client = find(held->window);
+        return client && visible(*client) && !client->fullscreen();
     }
-    auto const& split = std::get<SplitDrag>(drag_->operation);
-    if (split.monitor >= monitors_.size())
-        return false;
-    auto const& monitor = monitors_[split.monitor];
-    return monitor.current_workspace == split.workspace && working_area(monitor) == split.area
-        && monitor.current().layout_strategy == split.strategy && view(split.monitor).tiles() == split.participants;
+    auto const& held = std::get<SplitDrag>(drag_->operation);
+    return monitors_[held.monitor].current_workspace == held.workspace
+        && held.split.index < arrangement(held.monitor).splits.size();
 }
 
 void State::end_drag(bool commit)
@@ -194,32 +171,29 @@ void State::end_drag(bool commit)
         return;
     mutated();
     auto drag = *std::exchange(drag_, std::nullopt);
-    auto const* move = std::get_if<WindowDrag>(&drag.operation);
-    auto const* client = move ? find(move->window) : nullptr;
-    if (!commit || !move || !move->tiled || !client || !client->tiled())
+    auto const* held = std::get_if<WindowDrag>(&drag.operation);
+    if (!commit || !held || (!drag.dx() && !drag.dy()) || !require(held->window).tiled())
         return;
-    // Layout slots are not membership indices: hidden members have no slot and
-    // sticky guests belong to another workspace. A drop on the guest suffix
-    // appends to the current workspace.
-    auto target = monitor_at(monitors_, drag.last_x, drag.last_y).value_or(client->monitor);
+    auto id = held->window;
+    auto target = monitor_at(monitors_, drag.x, drag.y).value_or(require(id).monitor);
     auto const& monitor = monitors_[target];
-    auto const& workspace = monitor.current();
     auto participants = view(target).tiles();
-    std::erase(participants, client->id);
-    size_t slot = arrange(participants.size() + 1, monitor, workspace).slot_at(drag.last_x, drag.last_y);
-    xcb_window_t anchor = slot < participants.size() && require(participants[slot]).workspace == monitor.current_workspace
-        ? participants[slot]
-        : XCB_NONE;
-    size_t index = 0;
-    for (auto window : workspace.windows)
+    std::erase(participants, id);
+    auto slots = arrange(participants.size() + 1, monitor, monitor.current());
+    // Slots that coincide have no order to drop into. Otherwise slots are not membership
+    // indices: hidden members have none, and sticky guests, which follow the members,
+    // belong to another workspace.
+    std::optional<size_t> index;
+    if (!slots.splits.empty())
     {
-        if (window == anchor)
-            break;
-        if (window != client->id)
-            ++index;
+        auto members = monitor.current().windows;
+        std::erase(members, id);
+        auto slot = slots.slot_at(drag.x, drag.y);
+        auto anchor = slot < participants.size() ? std::ranges::find(members, participants[slot]) : members.end();
+        index = static_cast<size_t>(anchor - members.begin());
     }
-    if (relocate(client->id, target, monitor.current_workspace, RelocationGeometry::Preserve, index))
-        focus(client->id);
+    relocate(id, target, monitor.current_workspace, RelocationGeometry::Preserve, index).value();
+    focus(id);
 }
 
 // A tiled move previews its rectangle without changing membership.
@@ -227,7 +201,7 @@ std::optional<Geometry> State::drag_preview(Client const& client) const
 {
     if (drag_ && client.tiled() && !client.fullscreen())
         if (auto const* move = std::get_if<WindowDrag>(&drag_->operation); move && move->window == client.id)
-            return floating::drag_geometry(move->start_geometry, drag_->dx(), drag_->dy(), move->edges);
+            return floating::drag_geometry(move->start, drag_->dx(), drag_->dy(), move->edges);
     return std::nullopt;
 }
 

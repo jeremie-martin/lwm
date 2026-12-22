@@ -65,6 +65,7 @@ add_executable(lwm_tests
   test_ewmh_policy.cpp
   test_integration_config_reload.cpp
   test_focus_policy.cpp
+  test_drag.cpp
   test_integration_client_message.cpp
   test_integration_focus.cpp
   test_integration_focus_input.cpp

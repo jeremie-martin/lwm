@@ -69,7 +69,7 @@ TEST_CASE("Withdrawal returns geometry after discarding only the withdrawn clien
     add(state, 1);
     add(state, 2);
     auto normal = state.presentation(state.require(1));
-    state.begin_drag(State::Grip{ 1, floating::ResizeEdge::None }, 100, 100, 1);
+    test::hold(state, 1, 100, 100);
     state.drag_to(140, 150);
     REQUIRE(state.presentation(state.require(1)) != normal);
 
@@ -797,26 +797,26 @@ TEST_CASE("Button presses choose bindings before click focus and split gestures"
                               { { super, 2 }, Action{ action::ToggleFloat{ } } } };
     });
     auto split = [](State::Press const& press)
-    { return press.interaction && std::holds_alternative<State::SplitHit>(*press.interaction); };
+    { return press.drag && std::holds_alternative<State::SplitDrag>(press.drag->operation); };
 
     // An ordinary click focuses its client and is replayed to it.
     auto click = state.press(1, 100, 100, 1, 0, 10);
     CHECK_FALSE(click.consumed);
-    CHECK_FALSE(click.interaction);
+    CHECK_FALSE(click.drag);
     CHECK(state.active_window() == 1);
     // Bindings consume the press; a tiled resize binding prefers the split under it.
     CHECK(split(state.press(1, 500, 400, 3, super, 20)));
     auto move = state.press(1, 100, 100, 1, super | XCB_MOD_MASK_LOCK, 30);
-    REQUIRE(move.interaction);
-    CHECK(std::get<State::Grip>(*move.interaction).window == 1);
+    REQUIRE(move.drag);
+    CHECK(std::get<State::WindowDrag>(move.drag->operation).window == 1);
     // A plain gap click resizes; a quick second click or Ctrl click resets the split.
     state.ratio(0, 0, 0.3);
     REQUIRE(split(state.press(XCB_NONE, 310, 400, 1, 0, 1000)));
     CHECK(state.monitors()[0].current().split_ratios.contains(0));
-    CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, 0, 1100).interaction);
+    CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, 0, 1100).drag);
     CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(0));
     state.ratio(0, 0, 0.3);
-    CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, XCB_MOD_MASK_CONTROL, 5000).interaction);
+    CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, XCB_MOD_MASK_CONTROL, 5000).drag);
     CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(0));
     // A command binding focuses the clicked client, then returns its action.
     auto command = state.press(2, 700, 100, 2, super, 5500);
@@ -1047,8 +1047,8 @@ TEST_CASE("Split double clicks identify their output and workspace", "[state][dr
     add(state, 4, { .workspace = 1 });
     state.ratio(0, 0, 0.3);
     auto first = state.press(XCB_NONE, 310, 400, 1, 0, 1000);
-    REQUIRE(first.interaction);
-    state.begin_drag(*first.interaction, 310, 400, 1);
+    REQUIRE(first.drag);
+    state.begin_drag(*first.drag);
     state.end_drag(true);
     state.settle();
     SECTION("A different workspace has its own split")
@@ -1062,10 +1062,10 @@ TEST_CASE("Split double clicks identify their output and workspace", "[state][dr
     state.ratio(0, 0, 0.3);
     state.settle();
     auto second = state.press(XCB_NONE, 310, 400, 1, 0, 1100);
-    REQUIRE(second.interaction);
-    CHECK(std::holds_alternative<State::SplitHit>(*second.interaction));
+    REQUIRE(second.drag);
+    CHECK(std::holds_alternative<State::SplitDrag>(second.drag->operation));
     CHECK(state.monitors()[0].current().split_ratios.at(0) == 0.3);
-    CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, 0, 1200).interaction);
+    CHECK_FALSE(state.press(XCB_NONE, 310, 400, 1, 0, 1200).drag);
     CHECK_FALSE(state.monitors()[0].current().split_ratios.contains(0));
 }
 

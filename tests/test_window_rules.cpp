@@ -119,7 +119,7 @@ TEST_CASE("Transient metadata places against the parent's resulting presentation
     SECTION("A tiled drag preview is the parent's presentation")
     {
         test::transient(state, 2, XCB_NONE);
-        state.begin_drag(State::Grip{ 1, floating::ResizeEdge::None }, 500, 400, 1);
+        test::hold(state, 1, 500, 400);
         REQUIRE(state.drag());
         state.drag_to(400, 500);
         REQUIRE(state.frame(state.require(1)) == Geometry{ -100, 100, 500, 800 });

@@ -377,3 +377,14 @@ whose border can flash as the pointer crosses. One time of the user's last choic
 a time per client, so closing a window no longer makes an older application request valid.
 Kept deliberately: any pointer motion over a window focuses it, even right after the
 keyboard moved focus elsewhere.
+
+## A drag does nothing until the pointer moves (2026-12-22)
+
+Drags committed changes at the press and captured the layout to notice when it changed.
+A bound click without movement could float a tile, reorder monocle, pin a split ratio or
+move a sticky tile to another workspace; moving a maximized window lost its normal size;
+and resizing a tile that had floated before made it jump to its old rectangle. A drag now
+holds only a window or a split and reads the current layout at each motion, so a reload,
+a new window or another client's request no longer ends it. Resizing moves the corner
+nearest the pointer; always moving the bottom right made pulling the top left outward
+shrink the window.

@@ -624,7 +624,6 @@ void State::reset_ratios(size_t monitor)
 void State::configure(Config config)
 {
     mutated();
-    end_drag(false);
     config_ = std::move(config);
     if (!monitors_.empty())
         rebind();

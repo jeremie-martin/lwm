@@ -212,20 +212,16 @@ TEST_CASE("Integration: cancelling a tiled preview restores layout without reord
     observe_title_after_events(conn, window);
     REQUIRE(require_window_geometry(conn, window).x == start.x + 40);
     REQUIRE(require_window_geometry(conn, window).y == start.y + 50);
-    SECTION("explicit cancel")
-    {
-        send_client_message(conn, window, intern_atom(conn.get(), "_NET_WM_MOVERESIZE"), 140, 150, 11);
-    }
-    SECTION("configuration reload")
-    {
-        REQUIRE(send_ipc_command("config reload") == "ok");
-    }
+    // A reload does not take the window out of the user's hand.
+    REQUIRE(send_ipc_command("config reload") == "ok");
+    CHECK(grab_pointer(conn) == XCB_GRAB_STATUS_ALREADY_GRABBED);
+    send_client_message(conn, window, intern_atom(conn.get(), "_NET_WM_MOVERESIZE"), 140, 150, 11);
     observe_title_after_events(conn, window);
     CHECK(require_window_geometry(conn, window) == start);
     expect_released(conn);
 }
 
-TEST_CASE("Integration: split resize ends when its participants change", "[integration][drag]")
+TEST_CASE("Integration: split resize ends when its split disappears", "[integration][drag]")
 {
     auto env = TestEnvironment::create("[appearance]\npadding = 10\nborder_width = 1\n[mousebinds]\n\"super+1\" = \"move\"\n\"super+3\" = \"resize\"\n");
     auto& conn = env.conn;
@@ -266,7 +262,7 @@ TEST_CASE("Integration: real button grabs drive floating resize and tiled conver
     }
     REQUIRE(window != XCB_NONE);
     auto start = require_window_geometry(conn, window);
-    int16_t x = start.x + start.width / 2, y = start.y + start.height / 2;
+    int16_t x = start.x + start.width * 3 / 4, y = start.y + start.height * 3 / 4;
     xcb_test_fake_input(conn.get(), XCB_MOTION_NOTIFY, 0, XCB_CURRENT_TIME, conn.root(), x, y, 0);
     xcb_test_fake_input(conn.get(), XCB_BUTTON_PRESS, 3, XCB_CURRENT_TIME, conn.root(), 0, 0, 0);
     observe_title_after_events(conn, window);
@@ -375,6 +371,28 @@ TEST_CASE("Integration: a click released before the pointer grab ends its drag",
     );
     observe_title_after_events(conn, window);
     CHECK(require_window_geometry(conn, window) == before);
+}
+
+TEST_CASE("Integration: a bound click without movement changes nothing", "[integration][drag][input]")
+{
+    auto env = TestEnvironment::create();
+    auto& conn = env.conn;
+    auto first = create_window(conn, 10, 10, 200, 200), second = create_window(conn, 10, 10, 200, 200);
+    REQUIRE(map_until_active(conn, first));
+    REQUIRE(map_until_active(conn, second));
+    for (auto layout : { "master-stack", "monocle" })
+        for (uint8_t button : { 1, 3 })
+        {
+            CAPTURE(layout, int{ button });
+            ipc_ok(std::string("layout set ") + layout);
+            auto before = ipc_ok("window list");
+            auto rect = require_window_geometry(conn, second);
+            REQUIRE(send_mouse_chord(conn, XK_Super_L, button, rect.x + 50, rect.y + 50));
+            observe_title_after_events(conn, first);
+            expect_released(conn);
+            CHECK(window_class(conn, second) == "tiled");
+            CHECK(require_window_geometry(conn, second) == rect);
+        }
 }
 
 TEST_CASE("Integration: a press queued behind a restart begins no drag across exec", "[integration][drag][restart]")

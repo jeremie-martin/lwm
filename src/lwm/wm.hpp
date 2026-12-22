@@ -156,8 +156,8 @@ private:
     void handle_client_message(xcb_client_message_event_t const& e);
     void handle_wm_moveresize(xcb_client_message_event_t const& e);
     bool release_pointer(); ///< Whether a grab ended, generating crossings to drain
-    void begin_interaction(State::Interaction const& interaction, int16_t x, int16_t y, uint8_t button);
-    xcb_cursor_t split_cursor(State::SplitHit const& split) const;
+    void begin_drag(State::Drag const& drag);
+    xcb_cursor_t split_cursor(State::SplitDrag const& held) const;
 
     // wm_actions.cpp: the one executor for key bindings and IPC
     // Window actions act on `active`: the active window, or for a mouse binding the

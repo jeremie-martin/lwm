@@ -245,11 +245,11 @@ void WindowManager::handle_button_press(xcb_button_press_event_t const& e)
     xcb_window_t root = conn_.root();
     bool from_window_grab = e.event != root;
     xcb_window_t target = from_window_grab ? e.event : e.child;
-    auto [consumed, interaction, action, subject] = state_.press(target, e.root_x, e.root_y, e.detail, e.state, e.time);
+    auto [consumed, drag, action, subject] = state_.press(target, e.root_x, e.root_y, e.detail, e.state, e.time);
     if (from_window_grab)
         xcb_allow_events(conn_.get(), consumed ? XCB_ALLOW_ASYNC_POINTER : XCB_ALLOW_REPLAY_POINTER, e.time);
-    if (interaction)
-        begin_interaction(*interaction, e.root_x, e.root_y, e.detail);
+    if (drag)
+        begin_drag(*drag);
     if (action)
         if (auto result = execute(*action, "mousebind", subject); !result)
             LWM_LOG_DEBUG("Mouse action failed: button={} error={}", e.detail, result.error());
@@ -267,13 +267,13 @@ bool WindowManager::release_pointer()
 // Domain changes start only after the grab succeeds; completion releases it
 // once State no longer has a drag. A stopping WM begins none: the shutdown drain
 // must not take a pointer grab that outlives exec, nor a split drag's server grab.
-void WindowManager::begin_interaction(State::Interaction const& interaction, int16_t x, int16_t y, uint8_t button)
+void WindowManager::begin_drag(State::Drag const& drag)
 {
     if (stop_)
         return;
     // A drag that ended earlier in this operation may still hold the grab.
     release_pointer();
-    auto const* split = std::get_if<State::SplitHit>(&interaction);
+    auto const* split = std::get_if<State::SplitDrag>(&drag.operation);
     auto grab = reply(xcb_grab_pointer_reply(
         conn_.get(),
         xcb_grab_pointer(
@@ -291,12 +291,12 @@ void WindowManager::begin_interaction(State::Interaction const& interaction, int
     ));
     pointer_grabbed_ = grab && grab->status == XCB_GRAB_STATUS_SUCCESS;
     if (pointer_grabbed_)
-        state_.begin_drag(interaction, x, y, button);
+        state_.begin_drag(drag);
 }
 
-xcb_cursor_t WindowManager::split_cursor(State::SplitHit const& split) const
+xcb_cursor_t WindowManager::split_cursor(State::SplitDrag const& held) const
 {
-    return split.split.horizontal() ? cursor_resize_h_ : cursor_resize_v_;
+    return held.split.horizontal() ? cursor_resize_h_ : cursor_resize_v_;
 }
 
 void WindowManager::handle_key_press(xcb_key_press_event_t const& e)
@@ -415,13 +415,15 @@ void WindowManager::handle_wm_moveresize(xcb_client_message_event_t const& e)
                                       Edge::Bottom | Edge::Left,
                                       Edge::Left,
                                       Edge::None };
-    if (auto interaction = state_.moveresize(e.window, edges[direction]))
-        begin_interaction(
-            *interaction,
-            geometry_coordinate(static_cast<int32_t>(e.data.data32[0])),
-            geometry_coordinate(static_cast<int32_t>(e.data.data32[1])),
-            static_cast<uint8_t>(e.data.data32[3])
-        );
+    auto drag = state_.moveresize(
+        e.window,
+        edges[direction],
+        geometry_coordinate(static_cast<int32_t>(e.data.data32[0])),
+        geometry_coordinate(static_cast<int32_t>(e.data.data32[1])),
+        static_cast<uint8_t>(e.data.data32[3])
+    );
+    if (drag)
+        begin_drag(*drag);
 }
 
 } // namespace lwm

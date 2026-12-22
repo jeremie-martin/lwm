@@ -53,8 +53,8 @@
 # Mouse bindings: "modifiers+button" = action.
 # Modifiers: shift, ctrl/control, alt, super, in any order; none means a bare
 # button. Buttons are 1..255 (X11: 1 = left, 2 = middle, 3 = right).
-# "move" drags the window under the pointer and "resize" resizes it, or the
-# split under it. Any other action is what a key binding takes; it runs after
+# "move" drags the window under the pointer and "resize" resizes it from its
+# nearest corner, or the split under it. Any other action is what a key binding takes; it runs after
 # the window under the pointer is focused, and over no window, one that acts on
 # a window does nothing.
 [mousebinds]
