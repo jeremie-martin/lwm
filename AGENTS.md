@@ -16,7 +16,8 @@ deletion, consolidation, derivation and established libraries over new layers.
 Window-management behavior has been refined through many iterations. Preserve geometry,
 focus, placement and fullscreen semantics unless a behavior change is requested.
 Configuration and parsing conventions can be challenged when they cause
-disproportionate complexity; describe any user-facing change in X11.md or IPC.md.
+disproportionate complexity. Describe user-facing configuration changes in
+config.toml.example, and X11 or IPC changes in X11.md or IPC.md.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the current design only; keep it that way.
 [DECISIONS.md](DECISIONS.md) records significant design choices and rejected alternatives;
