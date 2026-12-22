@@ -156,6 +156,8 @@ lwm --config "$config_dir/config.toml" --log-target stderr --log-level debug 2>&
 
 DEBUG explains classification, placement, focus, scratchpad and fullscreen decisions; TRACE
 adds binding and geometry submissions. Window IDs match `lwmctl window list`.
+A journal configured
+with `MaxLevelStore=info` discards DEBUG and TRACE; redirect stderr to a file instead.
 Logging options apply at startup, not on TOML reload. Journal retention is managed
 by the host; use stderr redirection for a file.
 
