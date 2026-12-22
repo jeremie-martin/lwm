@@ -1,6 +1,7 @@
 #include "lwm/core/invariants.hpp"
 #include "lwm/core/restart.hpp"
 #include "lwm/core/state.hpp"
+#include "lwm/core/classification.hpp"
 #include "state_fixture.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -725,7 +726,7 @@ TEST_CASE("Graph restoration separates saved intent from live observations and n
     CHECK(restored.transient_for == 1);
     CHECK_FALSE(restored.accepts_input);
     CHECK(restored.supports_take_focus);
-    CHECK_FALSE(restored.maximized_horz);
+    CHECK_FALSE(published_states(restored, false).has(WindowState::MaximizedHorz));
     CHECK(target.require(4).monitor == 0);
     CHECK(target.require(4).workspace == 2);
     CHECK(target.require(5).workspace == 0);

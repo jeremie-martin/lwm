@@ -69,8 +69,9 @@ WindowStates published_states(Client const& client, bool focused)
     states.set(WindowState::Modal, client.modal);
     states.set(WindowState::SkipTaskbar, skips_taskbar(client));
     states.set(WindowState::SkipPager, skips_pager(client));
-    states.set(WindowState::MaximizedHorz, client.maximized_horz);
-    states.set(WindowState::MaximizedVert, client.maximized_vert);
+    auto const* floating = floating_mode(client);
+    states.set(WindowState::MaximizedHorz, floating && floating->maximized_horz);
+    states.set(WindowState::MaximizedVert, floating && floating->maximized_vert);
     states.set(WindowState::Hidden, client.iconic);
     states.set(WindowState::DemandsAttention, client.urgency.active());
     states.set(WindowState::Focused, focused);

@@ -82,6 +82,7 @@ inline std::optional<Violation> validate(restart::Snapshot const& graph, uint64_
         );
         auto const* floating = std::get_if<FloatingMode>(&client.mode);
         auto frame = floating ? floating->geometry : std::get<TiledMode>(client.mode).floating;
+        check(!client.fullscreen() || !floating || !floating->maximized(), "Fullscreen client is maximized", client.id);
         check(!frame || valid_geometry(*frame), "Client frame has an empty extent", client.id);
         check(
             !floating || !floating->tile_slot || !floating->tile_slot->output.empty(),
@@ -155,8 +156,6 @@ inline std::optional<Violation> validate(State const& state)
         if (id != client.id || client.order >= state.next_order() || client.mru_order >= state.next_recency()
             || client.fullscreen_claim >= state.next_claim())
             return Violation{ "Client registry identity is inconsistent or a rank exceeds its bound", id };
-        if (client.fullscreen() && (client.maximized_horz || client.maximized_vert))
-            return Violation{ "Fullscreen client is maximized", id };
     }
     for (auto const& [id, fixture] : state.fixtures())
         if (id != fixture.id || fixture.order >= state.next_order())

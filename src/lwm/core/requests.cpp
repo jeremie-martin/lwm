@@ -14,24 +14,25 @@ void State::request_states(xcb_window_t id, StateChange change, WindowStates req
         return;
     auto next = [&](WindowState state, bool current)
     { return !requested.has(state) ? current : change == StateChange::Toggle ? !current : change == StateChange::Add; };
+    auto current = published_states(*client, false);
     // Leaving fullscreen lets the same request maximize; entering it comes last and clears maximize.
     bool fullscreen = next(WindowState::Fullscreen, client->fullscreen());
     if (!fullscreen)
         this->fullscreen(id, false);
     maximize(
         id,
-        next(WindowState::MaximizedHorz, client->maximized_horz),
-        next(WindowState::MaximizedVert, client->maximized_vert)
+        next(WindowState::MaximizedHorz, current.has(WindowState::MaximizedHorz)),
+        next(WindowState::MaximizedVert, current.has(WindowState::MaximizedVert))
     );
     bool above_requested = requested.has(WindowState::Above);
     if (above_requested || requested.has(WindowState::Below))
     {
         // The pair is exclusive: a requested layer wins over the current one, Above first.
-        auto current = client->preferences.layer.value_or(effective_layer(*client));
-        bool above = next(WindowState::Above, current == LayerHint::Above);
-        bool below = next(WindowState::Below, current == LayerHint::Below);
+        auto layer = client->preferences.layer.value_or(effective_layer(*client));
+        bool above = next(WindowState::Above, layer == LayerHint::Above);
+        bool below = next(WindowState::Below, layer == LayerHint::Below);
         above = above && (above_requested || !below);
-        layer(id, above ? LayerHint::Above : below ? LayerHint::Below : LayerHint::Normal);
+        this->layer(id, above ? LayerHint::Above : below ? LayerHint::Below : LayerHint::Normal);
     }
     if (requested.has(WindowState::SkipTaskbar))
         skip_taskbar(id, next(WindowState::SkipTaskbar, skips_taskbar(*client)));

@@ -172,7 +172,6 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
             sticky(id, states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP);
             modal(id, states.has(WindowState::Modal));
             fullscreen(id, states.has(WindowState::Fullscreen));
-            maximize(id, states.has(WindowState::MaximizedHorz), states.has(WindowState::MaximizedVert));
         }
         else if (auto role = this->role(window); role == WindowRole::Client)
             newcomers.emplace_back(&window, register_window(id));

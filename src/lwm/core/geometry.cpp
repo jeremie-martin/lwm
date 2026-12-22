@@ -139,7 +139,7 @@ Geometry State::frame(Client const& client) const
         return fullscreen_geometry(client);
     if (auto const* floating = floating_mode(client))
         return floating::presentation_geometry(
-            floating->geometry, working_area(monitors_[client.monitor]), client.maximized_horz, client.maximized_vert
+            floating->geometry, working_area(monitors_[client.monitor]), floating->maximized_horz, floating->maximized_vert
         );
     return normal_geometry(client);
 }

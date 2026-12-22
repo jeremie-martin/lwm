@@ -499,8 +499,6 @@ void State::toggle_floating(xcb_window_t id)
     auto const& client = require(id);
     if (client.fullscreen() || client.iconic)
         return;
-    if (!client.tiled())
-        maximize(id, false, false);
     floating(id, client.tiled());
     focus(id);
 }
@@ -575,14 +573,17 @@ void State::request_fullscreen(xcb_window_t id)
     if (!c.fullscreen())
         LWM_LOG_DEBUG("Fullscreen changed: window={:#x} enabled={}", id, true);
     c.fullscreen_claim = next_claim_++;
-    c.maximized_horz = c.maximized_vert = false;
+    maximize(id, false, false);
 }
 
 void State::maximize(xcb_window_t id, bool horizontal, bool vertical)
 {
     auto& client = clients_.at(id);
-    assign(client.maximized_horz, horizontal && !client.fullscreen());
-    assign(client.maximized_vert, vertical && !client.fullscreen());
+    if (auto* floating = floating_mode(client))
+    {
+        assign(floating->maximized_horz, horizontal && !client.fullscreen());
+        assign(floating->maximized_vert, vertical && !client.fullscreen());
+    }
 }
 
 // The active window already has the user's attention.

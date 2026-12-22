@@ -120,8 +120,9 @@ inline WindowObservation observe(Client const& client, std::optional<uint32_t> d
     window.states.set(WindowState::Fullscreen, client.fullscreen());
     window.states.set(WindowState::Hidden, client.iconic);
     window.states.set(WindowState::Sticky, client.sticky);
-    window.states.set(WindowState::MaximizedHorz, client.maximized_horz);
-    window.states.set(WindowState::MaximizedVert, client.maximized_vert);
+    auto const* floating = floating_mode(client);
+    window.states.set(WindowState::MaximizedHorz, floating && floating->maximized_horz);
+    window.states.set(WindowState::MaximizedVert, floating && floating->maximized_vert);
     window.states.set(WindowState::Modal, client.modal);
     return window;
 }

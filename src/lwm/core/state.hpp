@@ -208,7 +208,7 @@ public:
     );
     void floating(xcb_window_t id, bool enabled);
     // The user's float toggle focuses the client; it leaves fullscreen and iconic
-    // clients alone. Leaving floating also leaves maximize.
+    // clients alone.
     void toggle_floating(xcb_window_t id);
     void geometry(xcb_window_t id, Geometry rectangle);
     // Swap the focused monitor's current tile with the eligible tile `offset`
@@ -222,6 +222,7 @@ public:
     void fullscreen(xcb_window_t id, bool enabled);
     // An interaction enables fullscreen and renews priority, even if already enabled.
     void request_fullscreen(xcb_window_t id);
+    // Only floating clients maximize; tiles and fullscreen clients ignore it.
     void maximize(xcb_window_t id, bool horizontal, bool vertical);
     void modal(xcb_window_t id, bool enabled) { assign(clients_.at(id).modal, enabled); }
     void layer(xcb_window_t id, LayerHint hint) { assign(clients_.at(id).preferences.layer, hint); }

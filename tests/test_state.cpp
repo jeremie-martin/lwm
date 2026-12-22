@@ -243,11 +243,14 @@ TEST_CASE("The most recent fullscreen claim in view owns its monitor", "[state][
     CHECK(state.fullscreen_owner(0) == 1);
     CHECK(state.fullscreen_owner(1) == XCB_NONE);
     // Fullscreen supersedes maximize.
+    state.floating(3, true);
+    auto maximized = [&] { return floating_mode(state.require(3))->maximized(); };
     state.maximize(3, true, true);
+    REQUIRE(maximized());
     state.fullscreen(3, true);
-    CHECK_FALSE(state.require(3).maximized_horz);
+    CHECK_FALSE(maximized());
     state.maximize(3, true, false);
-    CHECK_FALSE(state.require(3).maximized_horz);
+    CHECK_FALSE(maximized());
 }
 
 TEST_CASE(
@@ -405,13 +408,12 @@ TEST_CASE("Fullscreen admission establishes priority and excludes maximize", "[s
     auto state = test::state();
     add(state, 1);
     state.request_fullscreen(1);
-    WindowObservation window{ .id = 2 };
+    WindowObservation window{ .id = 2, .properties = { .type = WindowType::Dialog } };
     for (auto atom : { WindowState::Fullscreen, WindowState::MaximizedHorz, WindowState::MaximizedVert })
         window.states.set(atom);
     state.admit(window);
     CHECK(state.fullscreen_owner(0) == 2);
-    CHECK_FALSE(state.require(2).maximized_horz);
-    CHECK_FALSE(state.require(2).maximized_vert);
+    CHECK_FALSE(floating_mode(state.require(2))->maximized());
     // Applying an initial rule does not add a second claim for admission.
     auto revision = state.revision();
     state.fullscreen(2, true);
@@ -1080,17 +1082,27 @@ TEST_CASE("A pending launch claims its window before an empty slot listed first"
     CHECK_FALSE(state.require(1).iconic);
 }
 
-TEST_CASE("Resizing a tile with remembered maximize starts from the displayed tile", "[state][drag]")
+TEST_CASE("Tiles neither maximize nor remember it when floated", "[state][mode][requests]")
 {
     auto state = test::state();
-    add(state, 1);
+    WindowStates maximized;
+    maximized.set(WindowState::MaximizedHorz);
+    maximized.set(WindowState::MaximizedVert);
+    // Browsers map maximized; a tile refuses, so floating it later keeps the tile's size.
+    state.admit({ .id = 1, .states = maximized });
     add(state, 2);
-    state.maximize(2, true, true);
-    test::focus(state, 2);
-    auto displayed = state.frame(state.require(2));
-    state.begin_drag(State::Grip{ 2, floating::ResizeEdge::Right | floating::ResizeEdge::Bottom }, 500, 400, 3);
-    REQUIRE(state.drag());
-    CHECK(std::get<State::WindowDrag>(state.drag()->operation).start_geometry == displayed);
+    state.request_states(1, StateChange::Add, maximized);
+    auto displayed = state.frame(state.require(1));
+    state.toggle_floating(1);
+    REQUIRE(floating_mode(state.require(1)));
+    CHECK_FALSE(floating_mode(state.require(1))->maximized());
+    CHECK(state.frame(state.require(1)) == displayed);
+    // Maximize lasts as long as floating does.
+    state.request_states(1, StateChange::Add, maximized);
+    CHECK(state.frame(state.require(1)) == state.working_area(state.monitors()[0]));
+    state.floating(1, false);
+    state.floating(1, true);
+    CHECK(state.frame(state.require(1)) == displayed);
 }
 
 TEST_CASE("Activation shows a client that refuses focus and keeps focus on its monitor", "[state][focus]")
@@ -1154,7 +1166,7 @@ TEST_CASE("A window mapped sticky ignores its desktop index", "[state][admission
 
 TEST_CASE("New clients share state request precedence on live and startup admission", "[state][admission][requests]")
 {
-    WindowObservation window{ .id = 1 };
+    WindowObservation window{ .id = 1, .properties = { .type = WindowType::Dialog } };
     for (auto flag : { WindowState::Above,
                        WindowState::Below,
                        WindowState::Hidden,
@@ -1172,6 +1184,5 @@ TEST_CASE("New clients share state request precedence on live and startup admiss
     CHECK_FALSE(client.preferences.skip_taskbar.has_value());
     CHECK_FALSE(client.iconic);
     CHECK(client.fullscreen());
-    CHECK_FALSE(client.maximized_horz);
-    CHECK_FALSE(client.maximized_vert);
+    CHECK_FALSE(floating_mode(client)->maximized());
 }

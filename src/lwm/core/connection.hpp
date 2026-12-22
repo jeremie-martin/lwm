@@ -52,10 +52,10 @@ public:
     // atoms, including LWM's extensions.
     void advertise(xcb_window_t check);
 
-    // Only floating clients can move and resize.
+    // Only floating clients can maximize, move and resize.
     std::span<xcb_atom_t const> actions(bool tiled) const
     {
-        return std::span(actions_).first(actions_.size() - (tiled ? 2 : 0));
+        return std::span(actions_).first(actions_.size() - (tiled ? 4 : 0));
     }
 
     // Decode the _NET_WM_STATE atoms LWM understands.

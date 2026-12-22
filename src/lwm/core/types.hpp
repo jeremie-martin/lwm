@@ -274,6 +274,10 @@ struct FloatingMode
 {
     Geometry geometry; ///< Normal rectangle; maximize and fullscreen only project it
     std::optional<TileSlot> tile_slot;
+    bool maximized_horz = false; ///< Never while fullscreen
+    bool maximized_vert = false;
+
+    bool maximized() const { return maximized_horz || maximized_vert; }
     bool operator==(FloatingMode const&) const = default;
 };
 
@@ -323,8 +327,6 @@ struct Client : ClientIntent, WindowProperties
     bool tiled() const { return std::holds_alternative<TiledMode>(mode); }
 
     bool sticky = false;         ///< _NET_WM_STATE_STICKY
-    bool maximized_horz = false; ///< Retained for any mode; only floating presentation honors it
-    bool maximized_vert = false;
     bool modal = false;          ///< _NET_WM_STATE_MODAL
     uint32_t user_time = 0;      ///< Latest explicit focus time LWM recorded
 

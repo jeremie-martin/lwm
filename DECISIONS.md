@@ -187,13 +187,6 @@ The cleaner design publishes urgency only through `_NET_WM_STATE_DEMANDS_ATTENTI
 and IPC, with the bar fed by `lwmctl watch`. Revisit when the bar no longer
 depends on `WM_HINTS`.
 
-## Keep remembered maximize on tiled clients (2026-10-06)
-
-Tiled clients retain and publish maximize flags that only floating presentation
-honors. The window is told it is maximized when it is not; the alternative is to stop
-advertising and publishing maximize while tiled. Undecided; revisit with a concrete
-application that misbehaves.
-
 ## Keep minimal-move restacking (2026-10-06)
 
 Restacking everything on each change is simpler but exceeds the X request budgets
@@ -361,3 +354,13 @@ is ignored as it arrives, so parents form a forest, descent is a plain walk and 
 is one sort. Lost: a client that reverses a parent and child must clear the old link
 before setting the new one, and siblings under one outranking ancestor may order
 differently in chains three or more deep.
+
+## Maximize only floating windows (2026-12-22)
+
+Tiles kept and published maximize flags they never honored: windows were told they were
+maximized when they were not, drags had to work around the flags, and floating a browser
+that had mapped maximized made it fill the workarea. The flags now live in
+`FloatingMode`, so a tile cannot hold them. A tile's request is refused and answered, and
+maximize is not advertised while tiled. Lost: a maximize requested while tiled no longer
+takes effect when the window is floated later. This settles the question left open on
+2026-10-06.

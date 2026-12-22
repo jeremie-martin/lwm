@@ -99,16 +99,13 @@ void State::begin_drag(Interaction const& interaction, int16_t x, int16_t y, uin
             return;
         focus(id);
         auto const& client = require(id);
-        // A tile can remember maximize. Capture its displayed slot before
-        // conversion, even if it also has an older floating rectangle.
-        auto displayed = client.maximized_horz || client.maximized_vert
-            ? std::optional{ frame(client) } : std::nullopt;
-        // A tiled resize away from a split becomes a floating resize.
+        // A tiled resize away from a split becomes a floating resize, and a
+        // maximized client leaves maximize where it is displayed.
         if (client.tiled() && edges != floating::ResizeEdge::None)
             floating(id, true);
-        if (displayed && !client.tiled())
+        else if (auto const* mode = floating_mode(client); mode && mode->maximized())
         {
-            geometry(id, *displayed);
+            geometry(id, frame(client));
             maximize(id, false, false);
         }
         WindowDrag drag{ id, client.tiled(), client.monitor, client.workspace, normal_geometry(client), edges };
@@ -178,9 +175,9 @@ bool State::drag_valid() const
     if (auto const* window = std::get_if<WindowDrag>(&drag_->operation))
     {
         auto const* client = find(window->window);
-        // Tiled clients retain maximize flags that only floating presentation honors.
+        auto const* floating = client ? floating_mode(*client) : nullptr;
         return client && client->tiled() == window->tiled && visible(*client) && !client->fullscreen()
-            && (client->tiled() || !(client->maximized_horz || client->maximized_vert))
+            && !(floating && floating->maximized())
             && client->monitor == window->monitor && client->workspace == window->workspace;
     }
     auto const& split = std::get<SplitDrag>(drag_->operation);

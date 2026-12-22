@@ -153,7 +153,22 @@ TEST_CASE("Integration: _NET_WM_STATE add/remove maximized atoms", "[integration
 
     xcb_window_t w = create_window(conn, 10, 10, 200, 200);
     REQUIRE(map_until_active(conn, w));
+    auto offered = [&]
+    {
+        return property_has_atom(conn.get(), w, intern_atom(conn.get(), "_NET_WM_ALLOWED_ACTIONS"),
+                                 intern_atom(conn.get(), "_NET_WM_ACTION_MAXIMIZE_HORZ"));
+    };
 
+    // A tile is neither offered maximize nor told that it got it.
+    request_state(conn, w, StateAction::add, horizontal, vertical);
+    observe_title_after_events(conn, w);
+    CHECK_FALSE(offered());
+    CHECK_FALSE(has_state(conn, w, horizontal));
+
+    ipc_ok("window float");
+    REQUIRE(wait_for_window_class(conn, w, "floating"));
+    CHECK(offered());
+    CHECK_FALSE(has_state(conn, w, horizontal));
     request_state(conn, w, StateAction::add, horizontal, vertical);
     REQUIRE(wait_for_state(conn, w, horizontal));
     REQUIRE(wait_for_state(conn, w, vertical));

@@ -309,7 +309,7 @@ TEST_CASE("Integration: floating motion bursts stop at release and use its final
     expect_released(conn);
 }
 
-TEST_CASE("Integration: retained maximize flags do not cancel a tiled move", "[integration][drag]")
+TEST_CASE("Integration: a refused maximize does not cancel a tiled move", "[integration][drag]")
 {
     auto env = TestEnvironment::create();
     auto& conn = env.conn;

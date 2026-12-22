@@ -95,7 +95,7 @@ The registry has two kinds of managed window:
 
 - `Client`: a normal window with a valid monitor/workspace placement and a `ClientMode`
   variant. `TiledMode` holds an optional remembered floating rectangle; `FloatingMode`
-  holds its normal rectangle and an optional tile-return slot.
+  holds its normal rectangle, its maximized axes and an optional tile-return slot.
 - `Fixture`: a dock or desktop with no placement, layout participation, or focus. A
   dock carries its observed reservation; every monitor's workarea is computed on demand
   from the current docks and the screen extent. Popup-only
