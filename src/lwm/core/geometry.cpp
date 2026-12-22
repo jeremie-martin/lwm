@@ -117,7 +117,7 @@ Geometry State::normal_geometry(Client const& client) const
         : workspace_tiles(
               client.monitor,
               workspace,
-              [&](Client const& tile) { return !tile.iconic || tile.id == client.id; }
+              [&](Client const& tile) { return !dismissed(tile) || tile.id == client.id; }
           );
     auto position = std::ranges::find(windows, client.id);
     assert(position != windows.end());

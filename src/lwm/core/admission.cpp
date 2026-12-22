@@ -109,7 +109,7 @@ void State::admit(WindowObservation const& window)
     if (auto const& admitted = require(window.id); !window.unfocused && admitted.monitor == focused_monitor_ && focusable(admitted))
         select_focus(window.id);
     if (scratchpad)
-        claim_scratchpad(window.id, scratchpad->name);
+        claim_scratchpad(window.id, *scratchpad);
 }
 
 // Private intent is installed whole; adopt() reconciles it with the outputs,
@@ -168,7 +168,9 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
             static_cast<WindowProperties&>(client) = acyclic(id, window.properties);
             client.rule = matching_rule(client);
             auto const& states = window.states;
-            sticky(id, states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP);
+            // Each window says for itself; making one sticky here must not carry its dialogs.
+            client.sticky = states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP;
+            client.desktop_pinned &= !client.sticky;
             modal(id, states.has(WindowState::Modal));
             fullscreen(id, states.has(WindowState::Fullscreen));
         }
@@ -231,7 +233,7 @@ bool State::place(xcb_window_t id, SizeHints const& hints)
 {
     auto const& client = require(id);
     if (auto const* parent = find(client.transient_for))
-        relocate(id, parent->monitor, parent->workspace).value();
+        join(id, *parent);
     bool unplaced = false;
     if (auto const* floating = floating_mode(client))
     {
@@ -375,7 +377,7 @@ void State::describe(xcb_window_t id, WindowProperties properties)
         set_mode(id, *floating);
     if (auto const* parent = find(client.transient_for); parent && reparented)
     {
-        relocate(id, parent->monitor, parent->workspace).value();
+        join(id, *parent);
         if (!client.tiled())
             recenter(id);
     }

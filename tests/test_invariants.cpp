@@ -122,9 +122,9 @@ TEST_CASE("Generated State operation sequences preserve model invariants", "[inv
                 trace.push_back("claim-own");
                 break;
             case 11:
-                if (auto const* name = pick(2) ? "a" : "b"; test::claimed(state, name) == XCB_NONE
+                if (auto const* name = pick(2) ? "a" : "b"; test::claimed(state, name) == XCB_NONE && !state.is_scratchpad(window)
                     && std::ranges::contains(state.config().scratchpads, name, &ScratchpadConfig::name))
-                    state.claim_scratchpad(window, name);
+                    state.claim_scratchpad(window, { .name = name });
                 trace.push_back("claim");
                 break;
             case 12:

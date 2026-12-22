@@ -74,10 +74,12 @@ void State::request_activation(xcb_window_t id, bool application, uint32_t times
         if (known && timestamp_is_before(timestamp, known))
             return deny("stale-timestamp");
     }
-    bool shown = client->sticky || shows(client->monitor, client->workspace);
-    if (shown && suppressed(*client))
+    // Showing it means showing its workspace, where another window may be fullscreen.
+    auto workspace = client->sticky ? monitors_[client->monitor].current_workspace : client->workspace;
+    if (View{ *this, client->monitor, fullscreen_owner(client->monitor, workspace) }.suppressed(*client))
         return deny("fullscreen-suppressed");
-    activate(id, application ? timestamp : 0);
+    // An active window asking for itself is not the user choosing it.
+    activate(id, !application ? 0 : id == active_window_ ? user_time_ : timestamp);
 }
 
 void State::request_desktop(xcb_window_t id, uint32_t desktop)

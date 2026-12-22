@@ -99,8 +99,14 @@ struct ScratchpadConfig
     std::string name;
     std::vector<std::string> spawn;
     WindowMatcher match;
-    double width = 0.8;   ///< Fraction of monitor working area
+    double width = 0.8; ///< Fraction of monitor working area
     double height = 0.7;
+
+    // The main window it names, not the splash screen or dialogs that share its class.
+    bool accepts(WindowProperties const& window) const
+    {
+        return match.matches(window) && window.transient_for == XCB_NONE && window.type != WindowType::Splash;
+    }
 };
 
 struct Config

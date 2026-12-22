@@ -15,7 +15,7 @@
 # the last remaining one. Reload does not replace the layout strategy of existing
 # workspaces (use `lwmctl layout set`). Removing a rule does not undo effects
 # already applied.
-# Surviving scratchpad names keep claims/pending launches; removing a name
+# Surviving scratchpad names keep their windows and waiting launches; removing a name
 # releases and deiconifies its window. Programs that should start with the
 # session belong in ~/.xinitrc or the display manager's session script.
 
@@ -165,10 +165,10 @@ keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
 # Each entry requires a unique name, a spawn command, and at least one
 # class/instance/title regex. Size values are fractions from 0.1 through 1.0
 # of the focused monitor's working area (defaults: width=0.8, height=0.7).
-# A window matching several scratchpads goes to one waiting for its launch, else
-# to the first unused one; if nobody asked for it, it starts hidden. Toggling uses a
-# matching window that is already open before launching. If a launched program never
-# opens one, toggling again after 5 seconds launches it again.
+# Splash screens and dialogs are passed over. A window matching several scratchpads goes
+# to one waiting for its launch, else to the first unused one; if nobody asked for it, it
+# starts hidden. Toggling uses a matching window that is already open before launching.
+# If a launched program never opens one, toggling again after 5 seconds launches it again.
 # Toggle with a binding such as "super+u" = "scratchpad toggle terminal".
 
 # [[scratchpads]]

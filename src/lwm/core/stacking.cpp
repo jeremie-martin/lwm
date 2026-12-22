@@ -13,7 +13,8 @@ enum class Tier
     Below,
     Normal,
     Above,
-    Fullscreen
+    Fullscreen,
+    Summoned ///< A scratchpad shown over a fullscreen window
 };
 
 // Registration ranks are unique across clients and fixtures, so this is a
@@ -51,10 +52,9 @@ std::vector<xcb_window_t> compute_order(State const& state, std::span<State::Pro
     for (auto const& [client, presentation] : clients)
     {
         bool visible = presentation.has_value();
-        auto layer = !visible && state.in_view(*client) ? Tier::Below : tier(*client);
-        // A visible scratchpad shares the tier of the fullscreen window it was summoned over.
+        auto layer = tier(*client);
         if (visible && client->summoned && state.fullscreen_owner(client->monitor) != XCB_NONE)
-            layer = Tier::Fullscreen;
+            layer = Tier::Summoned;
         bool floating = !client->tiled();
         xcb_window_t parent = visible && floating ? client->transient_for : XCB_NONE;
         ranks.push_back(

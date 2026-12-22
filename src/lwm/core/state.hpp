@@ -122,9 +122,11 @@ public:
     uint64_t next_order() const { return next_order_; }
     uint64_t next_recency() const { return next_recency_; }
     uint64_t next_claim() const { return next_claim_; }
-    bool in_view(Client const& client) const;
     // The newest fullscreen claim in view on a monitor owns it; NONE when there is none.
-    xcb_window_t fullscreen_owner(size_t monitor) const;
+    xcb_window_t fullscreen_owner(size_t monitor) const
+    {
+        return fullscreen_owner(monitor, monitors_[monitor].current_workspace);
+    }
     // Another window owns fullscreen here and this client is not its descendant.
     bool suppressed(Client const& client) const { return view(client.monitor).suppressed(client); }
     bool visible(Client const& client) const { return view(client.monitor).visible(client); }
@@ -224,9 +226,9 @@ public:
     // _NET_WM_STATE: read the complete request first; fullscreen dominates maximize.
     void request_states(xcb_window_t id, StateChange change, WindowStates requested);
     // _NET_ACTIVE_WINDOW. Application requests against another active client need a
-    // timestamp no older than its user time: the newer of its recorded focus and its
-    // observed _NET_WM_USER_TIME. Refusals demand attention. No request surfaces a
-    // window suppressed by the fullscreen owner of its placement.
+    // timestamp no older than the user's last interaction: choosing a window, or the
+    // active client's observed _NET_WM_USER_TIME. Refusals demand attention. No request
+    // surfaces a window another fullscreen window covers on its own workspace.
     void request_activation(xcb_window_t id, bool application, uint32_t timestamp, uint32_t active_user_time = 0);
     bool activation_competes(xcb_window_t id, bool application) const;
     // _NET_WM_DESKTOP: a concrete desktop pins the placement; the sticky value sticks.
@@ -263,7 +265,7 @@ public:
     // names in use are the only membership record.
     Scratchpads const& scratchpads() const { return scratchpads_; }
     bool is_scratchpad(xcb_window_t id) const;
-    void claim_scratchpad(xcb_window_t id, std::string const& name);
+    void claim_scratchpad(xcb_window_t id, ScratchpadConfig const& config);
     // Summons, focuses or dismisses the named window, taking a matching one that is
     // already open. Otherwise returns the configuration whose command the shell should
     // launch, unless a recent launch may still open its window.
@@ -326,6 +328,8 @@ private:
         return true;
     }
     uint64_t register_window(xcb_window_t id);
+    std::vector<xcb_window_t> dialogs(Client const& parent) const;
+    void join(xcb_window_t id, Client const& parent);
     void attach(Client const& client, std::optional<size_t> index = std::nullopt);
     std::optional<TileSlot> detach(Client const& client);
 
@@ -350,6 +354,9 @@ private:
     // The tiles a monitor shows now.
     Arrangement arrangement(size_t monitor) const;
     bool shows(size_t monitor, size_t workspace) const;
+    bool dismissed(Client const& client) const;
+    bool in_view(Client const& client, size_t workspace) const;
+    xcb_window_t fullscreen_owner(size_t monitor, size_t workspace) const;
     // One monitor for the duration of a read. Parent paths can cross monitors.
     struct View
     {
@@ -360,7 +367,7 @@ private:
         bool suppressed(Client const& client) const;
         bool visible(Client const& client) const
         {
-            return client.monitor == monitor && state.in_view(client) && !suppressed(client);
+            return client.monitor == monitor && state.in_view(client, state.monitors_[monitor].current_workspace) && !suppressed(client);
         }
         bool focusable(Client const& client) const { return accepts_focus(client) && visible(client); }
         std::vector<xcb_window_t> tiles() const;

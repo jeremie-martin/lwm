@@ -146,7 +146,7 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
     source.switch_workspace(1, 2).value();
     test::focus(source, 1);
     test::focus(source, 4);
-    source.claim_scratchpad(2, "term");
+    source.claim_scratchpad(2, { .name = "term" });
     source.skip_pager(4, true);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
@@ -421,7 +421,7 @@ TEST_CASE("Restart preserves pending requests only for surviving scratchpad name
     source.scratchpad_launched("pending", 0);
     source.scratchpad_launched("removed", 0);
     add(source, 1);
-    source.claim_scratchpad(1, "claimed");
+    source.claim_scratchpad(1, { .name = "claimed" });
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
     auto restored = test::state();
@@ -754,7 +754,7 @@ TEST_CASE("Valid ownership survives changed observations and filters vanished cl
     auto source = test::state();
     test::configure(source, scratchpads);
     for (xcb_window_t id : { 1, 2, 3, 4 }) add(source, id);
-    source.claim_scratchpad(1, "named");
+    source.claim_scratchpad(1, { .name = "named" });
     source.scratchpad_launched("pending", 0);
     test::claim(source, 3);
     test::iconic(source, 2, true);
@@ -911,7 +911,7 @@ TEST_CASE("Restart releases hiding when a named scratchpad is removed", "[restar
     auto source = test::state();
     test::configure(source, [](Config& config) { config.scratchpads = { { .name = "removed" } }; });
     add(source, 1);
-    source.claim_scratchpad(1, "removed");
+    source.claim_scratchpad(1, { .name = "removed" });
     test::iconic(source, 1, true);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);

@@ -75,7 +75,7 @@ inline void focus(State& state, xcb_window_t id)
 inline void claim(State& state, xcb_window_t id)
 {
     if (!state.is_scratchpad(id))
-        state.claim_scratchpad(id, "test-" + std::to_string(id));
+        state.claim_scratchpad(id, { .name = "test-" + std::to_string(id) });
 }
 inline void iconic(State& state, xcb_window_t id, bool enabled)
 {

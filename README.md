@@ -154,7 +154,7 @@ For terminal diagnostics:
 lwm --config "$config_dir/config.toml" --log-target stderr --log-level debug 2>&1 | tee lwm.log
 ```
 
-DEBUG explains classification, placement, focus, and fullscreen decisions; TRACE
+DEBUG explains classification, placement, focus, scratchpad and fullscreen decisions; TRACE
 adds binding and geometry submissions. Window IDs match `lwmctl window list`.
 Logging options apply at startup, not on TOML reload. Journal retention is managed
 by the host; use stderr redirection for a file.

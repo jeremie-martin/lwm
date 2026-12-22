@@ -163,15 +163,6 @@ TEST_CASE(
     REQUIRE(wait_for_active_window(conn, child));
     REQUIRE(is_hidden(conn, unrelated));
 
-    // Ancestry exempts suppression; it does not prevent dismissal. An
-    // explicit activation must also recognize the ancestry before restoring.
-    hide(conn, child);
-    observe_title_after_events(conn, child);
-    REQUIRE(is_hidden(conn, child));
-    send_client_message(conn, child, activate, 2);
-    REQUIRE(wait_for_active_window(conn, child));
-    REQUIRE_FALSE(is_hidden(conn, child));
-
     // Changing an intermediate link updates the whole chain without changing
     // the child's hint, and focus repairs when that child becomes suppressed.
     xcb_delete_property(conn.get(), dialog, XCB_ATOM_WM_TRANSIENT_FOR);

@@ -457,7 +457,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Integration: redirected focus keeps sticky fullscreen owner active after workspace switch",
+    "Integration: a sticky fullscreen owner keeps focus from windows it covers elsewhere",
     "[integration][focus][fullscreen][activation][ipc]"
 )
 {
@@ -483,7 +483,13 @@ TEST_CASE(
     REQUIRE(wait_for_property_cardinal(conn.get(), target, net_wm_desktop, 1));
     REQUIRE(wait_for_active_window(conn, owner));
 
-    SECTION("_NET_ACTIVE_WINDOW") { request_activation(conn, target); }
+    uint32_t desktop = 1; // The user's own command still goes to the window's workspace.
+    SECTION("_NET_ACTIVE_WINDOW")
+    {
+        request_activation(conn, target);
+        observe_title_after_events(conn, target);
+        desktop = 0; // A request that cannot show its window moves nothing.
+    }
     SECTION("lwmctl reports the redirected focus as failure")
     {
         auto result = run_lwmctl(test_env.wm, { "window", "focus", std::to_string(target) });
@@ -492,7 +498,7 @@ TEST_CASE(
         REQUIRE(result->stderr_text.find("focus request refused") != std::string::npos);
     }
 
-    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), intern_atom(conn.get(), "_NET_CURRENT_DESKTOP"), 1));
+    REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), intern_atom(conn.get(), "_NET_CURRENT_DESKTOP"), desktop));
     REQUIRE(wait_for_active_window(conn, owner));
 }
 

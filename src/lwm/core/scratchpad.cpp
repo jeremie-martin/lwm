@@ -67,7 +67,7 @@ ScratchpadConfig const* State::match_scratchpad(Client const& client, bool waiti
     {
         auto it = scratchpads_.find(config.name);
         bool waiting = it != scratchpads_.end();
-        if ((waiting && it->second.window != XCB_NONE) || (waiting_only && !waiting) || !config.match.matches(client))
+        if ((waiting && it->second.window != XCB_NONE) || (waiting_only && !waiting) || !config.accepts(client))
             continue;
         if (waiting)
             return &config;
@@ -97,7 +97,7 @@ std::expected<ScratchpadConfig const*, std::string> State::toggle_scratchpad(std
     // A matching window that is already open, the most recently used one, saves a launch.
     Client const* open = nullptr;
     for (auto const* client : clients_by_order())
-        if ((!open || client->mru_order > open->mru_order) && !is_scratchpad(client->id) && config->match.matches(*client))
+        if ((!open || client->mru_order > open->mru_order) && !is_scratchpad(client->id) && config->accepts(*client))
             open = client;
     if (open)
     {
@@ -112,17 +112,15 @@ std::expected<ScratchpadConfig const*, std::string> State::toggle_scratchpad(std
 void State::scratchpad_launched(std::string const& name, int64_t now) { assign(scratchpads_[name].launched, now); }
 
 // A window that was waited for is summoned; an unrequested one starts dismissed.
-void State::claim_scratchpad(xcb_window_t id, std::string const& name)
+void State::claim_scratchpad(xcb_window_t id, ScratchpadConfig const& config)
 {
-    auto config = std::ranges::find(config_.scratchpads, name, &ScratchpadConfig::name);
     mutated();
-    release_scratchpad(id);
-    auto [it, unrequested] = scratchpads_.try_emplace(name);
+    auto [it, unrequested] = scratchpads_.try_emplace(config.name);
     it->second.window = id;
     if (unrequested)
         iconic(id, true);
     else
-        summon(id, *config);
+        summon(id, config);
 }
 
 bool State::claim_waiting_scratchpad(xcb_window_t id)
@@ -131,7 +129,7 @@ bool State::claim_waiting_scratchpad(xcb_window_t id)
         return false;
     auto const* config = match_scratchpad(require(id), true);
     if (config)
-        claim_scratchpad(id, config->name);
+        claim_scratchpad(id, *config);
     return config;
 }
 

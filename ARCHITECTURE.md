@@ -45,8 +45,8 @@ The shell never decides; it translates. Each X input becomes a call that carries
 everything the model needs:
 
 - Admission passes a `WindowObservation`: type, transient parent, class, title,
-  desktop hint, `_NET_WM_STATE`, `WM_HINTS`, size hints, dock reservation
-  and the server rectangle of a viewable transient parent. State uses that
+  desktop hint, `_NET_WM_STATE`, `WM_HINTS`, size hints, dock reservation, whether it
+  asks to map without focus, and the server rectangle of a viewable transient parent. State uses that
   rectangle only if the parent is unmanaged after adoption.
 - Protocol requests arrive decoded: `_NET_WM_STATE` as a `StateChange` and a set of
   `WindowState` values, ConfigureRequest and `_NET_MOVERESIZE_WINDOW` as a
@@ -67,22 +67,22 @@ everything the model needs:
   warping the pointer, restarting, or reloading the file.
 
 Observation is pipelined. `observe()` checks attributes, subscribes every manageable
-window before reading identity, then lets `State::role()` choose the remaining reads.
-Each stage costs a fixed number of round trips
-per batch. One decoder per property serves admission and notifications. No X-reading callback enters
-the model, and the shell does not retain a role alongside the observation.
-A restart installs the predecessor's snapshot with `State::restore()` before the
-scan, so the registry itself answers which windows already have a role.
+window before reading identity, then lets `State::role()` choose the remaining reads. Each
+stage costs a fixed number of round trips per batch. One decoder per property serves
+admission and notifications. No X-reading callback enters the model, and the shell does
+not retain a role alongside the observation. A restart installs the predecessor's snapshot
+with `State::restore()` before the scan, so the registry itself answers which windows
+already have a role.
 
 The pointer grab is an effect derived from the model: the shell acquires it before a
 drag starts and completion releases it once the model no longer has a drag, whether
-the drag ended by release, cancellation, invalidation, reload or topology change.
+the drag ended by release, cancellation, invalidation or topology change.
 
 ## Model and ownership
 
 `State` owns the installed `Config`. `configure()` installs an already validated
-configuration, rebinds workspaces when their count changed, reconciles scratchpad
-slots and reapplies every matching rule. Stored split ratios obey the current
+configuration, rebinds workspaces when their count changed, releases scratchpads whose
+name is gone and reapplies every matching rule. Stored split ratios obey the current
 configuration bounds: State bounds writes and reconciles every workspace during reload
 and restart topology rebinding, including the unchanged-topology path.
 
@@ -141,7 +141,7 @@ answer and a geometry notification for its window.
 `complete_transition()` orders completion:
 
 1. Return if neither the revision nor any obligation changed.
-2. `State::settle()` ends a drag whose context changed and resolves final focus,
+2. `State::settle()` ends a drag whose window or split is gone and resolves final focus,
    recency, user time and urgency. It returns whether focus was requested.
    Release the pointer if no drag remains.
 3. Freeze `State`. Project each client in registration order, including a tiled
@@ -193,7 +193,8 @@ surviving client's observed fullscreen state uses idempotent assignment to prese
 claim priority.
 
 - `admit()` handles a live map: register, place, focus when on the focused monitor
-  and eligible, then claim a matching named scratchpad. An unrequested scratchpad
+  and eligible unless the window asked not to be, then claim a matching scratchpad. An
+  unrequested scratchpad
   match starts hidden and floating, so it neither tiles nor takes focus first.
 - `adopt()` handles startup: register the whole scene (so every dock reservation
   shapes the workareas), rebind a restored graph, resolve newcomer
@@ -203,7 +204,7 @@ claim priority.
   The application's state decides which survivors are fullscreen; surviving claims
   keep their saved ranks, and claims made during adoption rank after them in
   observation order. It selects the pointer's monitor on a cold start, chooses focus, and
-  lets pending launches claim windows that mapped during a handoff.
+  lets waiting launches claim windows that mapped during a handoff.
 
 Placement shares one implementation for initial placement and later size-hint
 updates. A transient with a managed parent joins the parent's workspace in either
@@ -214,9 +215,9 @@ whether neither a hint nor a rule chose a position; batch adoption centers those
 only once every client's placement and rule effects are established.
 
 Metadata changes resolve classification defaults, parent placement, changed rule
-actions and pending scratchpad claims. Each client retains its matched actions for
-comparison with the new match; pending claims take precedence. Reload reapplies
-matching actions without claiming pending launches.
+actions and waiting scratchpad launches. Each client retains its matched actions for
+comparison with the new match; waiting launches take precedence. Reload reapplies
+matching actions without claiming for them.
 
 State keeps the observed RandR topology in server order. The shell reads it
 after coalescing RandR and root reconfiguration notifications. An identical
@@ -225,29 +226,28 @@ the left-to-right workspace graph from that observation. Outputs match by
 name. Surviving outputs retain their workspaces. Clients from removed outputs
 move to output 0 after surviving tiles. Returning outputs start fresh.
 A topology change clamps surviving floating windows to their workareas,
-centers displaced ones and clears index-based fullscreen-monitor hints. Identical outputs and workspace counts preserve
-revision, drags and focus traversal. Rebinding moves each surviving workspace
+centers displaced ones and clears index-based fullscreen-monitor hints. Identical outputs
+and workspace counts preserve revision, drags and focus traversal. Rebinding moves each surviving workspace
 vector intact and resizes it only as needed. A change to the root extent alone
-recomputes dock workareas. Settlement cancels only interactions whose captured
-context became invalid. Restart
-rebinding uses the same code, including workspace-count folding. Focus is repaired only
+recomputes dock workareas. Restart rebinding uses the same code, including workspace-count folding. Focus is repaired only
 if it became ineligible.
 
 ## Placement and geometry
 
-`insert()`, `erase()`, `withdraw()`, `relocate()` and `floating()` own membership and focus
-consequences. Relocating the active client follows a shown destination or chooses
-replacement focus on the source monitor. Dialogs beside a relocated window go with it. A floating rectangle may be preserved, centered or translated when the
-monitor changes. Application and user floating geometry joins the monitor under its
-center.
+`insert()`, `erase()`, `withdraw()`, `relocate()` and `floating()` own membership and
+focus consequences. Relocating the active client follows a shown destination or chooses
+replacement focus on the source monitor. Dialogs beside a window go with it when
+it moves or changes stickiness, keeping the family's order of use. A
+floating rectangle may be preserved, centered or translated when the monitor changes.
+Application and user floating geometry joins the monitor under its center.
 
-`navigate_monitor()` selects the adjacent output, optionally moves a client and
-returns a pointer destination when the configuration calls for a warp.
-Workspace operations validate destinations in State and return their results to the
-shell. A workspace switch distinguishes a successful no-op from a changed selection;
-both succeed for commands. Withdrawal discards only the departing client's drag
-preview, derives its restoration rectangle while membership still exists, and erases
-ownership in one model operation. The shell applies the returned rectangle.
+`navigate_monitor()` selects the adjacent output, optionally moves a client and returns a
+pointer destination when the configuration calls for a warp. Workspace operations validate
+destinations in State and return their results to the shell. A workspace switch
+distinguishes a successful no-op from a changed selection; both succeed for commands.
+Withdrawal discards only the departing client's drag preview, derives its restoration
+rectangle while membership still exists, and erases ownership in one model operation. The
+shell applies the returned rectangle.
 
 Tile-to-float conversion restores a remembered floating rectangle or derives the tile
 slot; wholly off-workarea rectangles are centered. Float-to-tile conversion restores
@@ -317,12 +317,12 @@ focus-follows-pointer, including after the keyboard moved focus away from a rest
 pointer. Cycling keeps one recency order across consecutive steps and rechecks
 eligibility at each step.
 
-`stacking::compute_order()` derives one bottom-to-top order for clients and fixtures
-using visibility from the projected presentations: one sort by rank, in which a floating
-window that ranks below its visible parent waits and goes directly above it. [X11.md](X11.md#desktops-and-root-properties)
-specifies the tiers and transient constraints. Completion reconciles a changed order,
-a forwarded restack or an explicit focus against a fresh QueryTree, moving the fewest
-siblings.
+`stacking::compute_order()` derives one bottom-to-top order for clients and fixtures using
+visibility from the projected presentations: one sort by rank, in which a floating window
+that ranks below its visible parent waits and goes directly above it.
+[X11.md](X11.md#desktops-and-root-properties) specifies the tiers and transient
+constraints. Completion reconciles a changed order, a forwarded restack or an explicit
+focus against a fresh QueryTree, moving the fewest siblings.
 
 ## Pointer interactions and scratchpads
 
@@ -340,11 +340,11 @@ or sticky guests. A drag ends when its window can no longer be seen or becomes
 fullscreen, when its split or workspace is gone, and on topology change and restart.
 
 `scratchpads_` holds the names in use, each with its window or the time of a launch still
-waiting for one. They hold ordinary clients and dismiss them with iconic state, which hides
-their dialogs too. A toggle takes an open matching window before asking the shell to launch; waiting begins only after process creation succeeds.
-`summon()` gives a window a rank from the fullscreen claim counter, so it shows over older
-claims and yields to newer ones. Claims and waiting launches survive reload and restart
-while their names survive.
+waiting for one. They hold ordinary clients and dismiss them with iconic state, which
+hides their dialogs too. A toggle takes an open matching window before asking the shell to
+launch; waiting begins only after process creation succeeds. `summon()` gives a window a
+rank from the fullscreen claim counter, so it shows over older claims and yields to newer
+ones. Claims and waiting launches survive reload and restart while their names survive.
 
 ## Configuration and IPC
 

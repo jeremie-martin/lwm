@@ -45,7 +45,7 @@ TEST_CASE("Registration attaches tiles and removal releases every membership", "
     CHECK(workspace.windows == std::vector<xcb_window_t>{ 1, 3 });
     test::focus(state, 1);
     test::focus(state, 3);
-    state.claim_scratchpad(3, "term");
+    state.claim_scratchpad(3, { .name = "term" });
     test::claim(state, 2);
     state.erase(3);
     state.settle();
@@ -213,7 +213,7 @@ TEST_CASE("Visibility is derived from workspace, iconic and sticky state", "[sta
     state.sticky(1, true);
     CHECK(state.visible(client));
     state.sticky(1, false);
-    CHECK_FALSE(state.in_view(client));
+    CHECK_FALSE(state.visible(client));
 }
 
 TEST_CASE("The most recent fullscreen claim in view owns its monitor", "[state][fullscreen]")
@@ -431,10 +431,10 @@ TEST_CASE("Scratchpad names are the only membership record", "[state][scratchpad
     add(state, 2);
     state.scratchpad_launched("a", 0);
     CHECK(test::waiting(state, "a"));
-    state.claim_scratchpad(1, "a");
+    state.claim_scratchpad(1, { .name = "a" });
     CHECK(test::claimed(state, "a") == 1);
     // Surviving names keep claims; removed names release and deiconify windows.
-    state.claim_scratchpad(2, "b");
+    state.claim_scratchpad(2, { .name = "b" });
     test::iconic(state, 2, true);
     test::configure(state, [](Config& config) { config.scratchpads = { { .name = "a" } }; });
     CHECK(state.is_scratchpad(1));

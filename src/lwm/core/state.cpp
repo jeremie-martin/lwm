@@ -159,22 +159,47 @@ bool State::shows(size_t monitor, size_t workspace) const
 }
 
 // Dismissing a scratchpad hides its dialogs with it.
-bool State::in_view(Client const& client) const
+bool State::dismissed(Client const& client) const
 {
     for (auto const* node = &client; node; node = find(node->transient_for))
         if (node->iconic)
-            return false;
-    return client.sticky || shows(client.monitor, client.workspace);
+            return true;
+    return false;
 }
 
-xcb_window_t State::fullscreen_owner(size_t monitor) const
+bool State::in_view(Client const& client, size_t workspace) const
+{
+    return !dismissed(client) && (client.sticky || client.workspace == workspace);
+}
+
+xcb_window_t State::fullscreen_owner(size_t monitor, size_t workspace) const
 {
     Client const* owner = nullptr;
     for (auto const& client : clients_ | std::views::values)
-        if (client.monitor == monitor && client.fullscreen() && in_view(client)
+        if (client.monitor == monitor && client.fullscreen() && in_view(client, workspace)
             && (!owner || client.fullscreen_claim > owner->fullscreen_claim))
             owner = &client;
     return owner ? owner->id : XCB_NONE;
+}
+
+// Windows open beside the one they belong to, the most recently used last.
+std::vector<xcb_window_t> State::dialogs(Client const& parent) const
+{
+    std::vector<Client const*> beside;
+    for (auto const& client : clients_ | std::views::values)
+        if (client.transient_for == parent.id && client.monitor == parent.monitor && client.workspace == parent.workspace)
+            beside.push_back(&client);
+    std::ranges::sort(beside, [](auto const* a, auto const* b) { return newer(*b, *a); });
+    return std::ranges::to<std::vector>(beside | std::views::transform(&Client::id));
+}
+
+// A window opens and stays on the desktops of the one it belongs to. It sticks first, so
+// that focus follows an active window whose destination would otherwise be hidden.
+void State::join(xcb_window_t id, Client const& parent)
+{
+    if (parent.sticky)
+        sticky(id, true);
+    relocate(id, parent.monitor, parent.workspace).value();
 }
 
 // A fullscreen window keeps its dialogs, and theirs, on screen. A scratchpad summoned
@@ -361,7 +386,6 @@ std::expected<void, std::string> State::relocate(
     auto& client = clients_.at(id);
     bool tiled = client.tiled();
     size_t source = client.monitor;
-    size_t source_workspace = client.workspace;
     if (source == monitor && client.workspace == workspace)
     {
         if (!tiled || !tile_index)
@@ -378,6 +402,9 @@ std::expected<void, std::string> State::relocate(
             std::rotate(target, from, from + 1);
         return { };
     }
+    // Dialogs beside their window go with it, before it takes its rank, so the family
+    // keeps the order it was used in.
+    for (auto dialog : dialogs(client)) relocate(dialog, monitor, workspace, RelocationGeometry::Translate).value();
     mutated();
     if (tiled)
         detach(client);
@@ -405,12 +432,8 @@ std::expected<void, std::string> State::relocate(
     // A moved window arrives anew, unless it never asked for focus.
     if (client.mru_order)
         client.mru_order = next_recency_++;
-    if (active_window_ == id && in_view(client))
+    if (active_window_ == id && in_view(client, monitors_[monitor].current_workspace))
         focus_monitor(monitor);
-    // Dialogs beside their window go with it.
-    for (auto const& [child_id, child] : clients_)
-        if (child.transient_for == id && child.monitor == source && child.workspace == source_workspace)
-            relocate(child_id, monitor, workspace, RelocationGeometry::Translate).value();
     return { };
 }
 
@@ -516,6 +539,7 @@ void State::sticky(xcb_window_t id, bool enabled)
 {
     if (require(id).sticky == enabled)
         return;
+    for (auto dialog : dialogs(require(id))) sticky(dialog, enabled);
     auto& c = edit(id);
     c.sticky = enabled;
     if (enabled)
