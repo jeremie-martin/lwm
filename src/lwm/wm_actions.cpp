@@ -99,8 +99,6 @@ Result WindowManager::execute(Action const& action, std::string_view source, xcb
         },
         [&](AdjustRatio const& adjust) { state_.adjust_ratio(adjust.value); },
         [&](ResetRatios const&) { state_.reset_ratios(monitor); },
-        [&](ScratchpadStash const&) { on_active([&](auto& c) { state_.stash(c.id); }); },
-        [&](ScratchpadCycle const&) { state_.cycle_scratchpad_pool(); },
         [&](ScratchpadToggle const& toggle)
         {
             // Monotonic time keeps its meaning across an exec restart.

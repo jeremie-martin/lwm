@@ -1,6 +1,6 @@
-// Scratchpads are windows summoned to where the user is and dismissed again: by name,
-// launching or adopting them on demand, or from the pool of stashed windows. Dismissing
-// uses iconic state; ordinary visibility remains derived.
+// Scratchpads are named windows summoned to where the user is and dismissed again,
+// launching or adopting them on demand. Dismissing uses iconic state; ordinary
+// visibility remains derived.
 
 #include "state.hpp"
 #include "floating.hpp"
@@ -17,14 +17,12 @@ constexpr int64_t kLaunchPatience = 5000;
 
 bool State::is_scratchpad(xcb_window_t id) const
 {
-    return std::ranges::contains(scratchpads_ | std::views::values, id, &Scratchpad::window)
-        || std::ranges::contains(scratchpad_pool_, id);
+    return std::ranges::contains(scratchpads_ | std::views::values, id, &Scratchpad::window);
 }
 
 void State::release_scratchpad(xcb_window_t id)
 {
     std::erase_if(scratchpads_, [&](auto const& entry) { return entry.second.window == id; });
-    std::erase(scratchpad_pool_, id);
 }
 
 // Removed names release their windows and show them again; workspace and fullscreen
@@ -45,67 +43,19 @@ void State::reconcile_scratchpads()
     );
 }
 
-void State::stash(xcb_window_t id)
+// A scratchpad floats at its configured size, whatever the user did to it before.
+void State::summon(xcb_window_t id, ScratchpadConfig const& config)
 {
-    LWM_LOG_DEBUG("Stashing window {:#x}", id);
-    mutated();
-    if (!std::ranges::contains(scratchpads_ | std::views::values, id, &Scratchpad::window))
-    {
-        std::erase(scratchpad_pool_, id);
-        scratchpad_pool_.push_back(id);
-    }
-    iconic(id, true);
-}
-
-// A named scratchpad supplies its own size. Pooled clients keep their mode and floating
-// offset within the workarea.
-void State::summon(xcb_window_t id, ScratchpadConfig const* config)
-{
-    LWM_LOG_DEBUG("Summoning scratchpad '{}' window {:#x}", config ? config->name : "", id);
+    LWM_LOG_DEBUG("Summoning scratchpad '{}' window {:#x}", config.name, id);
     auto const& monitor = monitors_[focused_monitor_];
-    if (config)
-    {
-        floating(id, true);
-        auto area = working_area(monitor);
-        auto width = geometry_extent(static_cast<int64_t>(area.width * config->width));
-        auto height = geometry_extent(static_cast<int64_t>(area.height * config->height));
-        geometry(id, floating::place_floating(area, width, height, std::nullopt));
-    }
-    auto policy = config ? RelocationGeometry::Preserve : RelocationGeometry::Translate;
-    relocate(id, focused_monitor_, monitor.current_workspace, policy).value();
+    auto area = working_area(monitor);
+    auto width = geometry_extent(static_cast<int64_t>(area.width * config.width));
+    auto height = geometry_extent(static_cast<int64_t>(area.height * config.height));
+    floating(id, true);
+    geometry(id, floating::place_floating(area, width, height, std::nullopt));
+    relocate(id, focused_monitor_, monitor.current_workspace).value();
     edit(id).summoned = next_claim_++;
     activate(id);
-}
-
-// Returns whether it dismissed the window. A shown client that refuses focus is
-// dismissed like the active one.
-bool State::toggle_summoned(xcb_window_t id, ScratchpadConfig const* config)
-{
-    auto const& client = require(id);
-    if (client.monitor != focused_monitor_ || !visible(client))
-        summon(id, config);
-    else if (id != active_window_ && accepts_focus(client))
-        focus(id);
-    else
-    {
-        iconic(id, true);
-        return true;
-    }
-    return false;
-}
-
-// Pool order owns selection, independently of workspace visibility or hiding.
-// The back is the recall target: cycling an active target hides it and rotates
-// the next member, keeping every member in rotation, to the back.
-void State::cycle_scratchpad_pool()
-{
-    if (scratchpad_pool_.empty())
-        return;
-    if (toggle_summoned(scratchpad_pool_.back()) && scratchpad_pool_.size() > 1)
-    {
-        std::ranges::rotate(scratchpad_pool_, scratchpad_pool_.end() - 1);
-        summon(scratchpad_pool_.back());
-    }
 }
 
 // The first scratchpad without a window whose matcher accepts the client; one waiting
@@ -135,7 +85,13 @@ std::expected<ScratchpadConfig const*, std::string> State::toggle_scratchpad(std
     auto it = scratchpads_.find(name);
     if (it != scratchpads_.end() && it->second.window != XCB_NONE)
     {
-        toggle_summoned(it->second.window, &*config);
+        auto const& client = require(it->second.window);
+        if (client.monitor != focused_monitor_ || !visible(client))
+            summon(client.id, *config);
+        else if (client.id != active_window_ && accepts_focus(client))
+            focus(client.id);
+        else // Active, or shown and refusing focus.
+            iconic(client.id, true);
         return nullptr;
     }
     // A matching window that is already open, the most recently used one, saves a launch.
@@ -146,7 +102,7 @@ std::expected<ScratchpadConfig const*, std::string> State::toggle_scratchpad(std
     if (open)
     {
         scratchpads_[config->name].window = open->id;
-        summon(open->id, &*config);
+        summon(open->id, *config);
         return nullptr;
     }
     bool patient = it != scratchpads_.end() && now - it->second.launched < kLaunchPatience;
@@ -166,7 +122,7 @@ void State::claim_scratchpad(xcb_window_t id, std::string const& name)
     if (unrequested)
         iconic(id, true);
     else
-        summon(id, &*config);
+        summon(id, *config);
 }
 
 bool State::claim_waiting_scratchpad(xcb_window_t id)

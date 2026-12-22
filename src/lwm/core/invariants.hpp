@@ -115,7 +115,6 @@ inline std::optional<Violation> validate(restart::Snapshot const& graph, uint64_
         if (scratchpad.window != XCB_NONE)
             check_claim(scratchpad.window);
     }
-    for (auto id : graph.pool) check_claim(id);
     for (auto const& client : graph.clients)
     {
         check(

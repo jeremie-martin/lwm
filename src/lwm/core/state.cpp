@@ -753,7 +753,6 @@ restart::Snapshot State::snapshot() const
     snapshot.heads = std::ranges::to<std::vector>(topology_.outputs | std::views::transform(&Topology::Output::name));
     for (auto const* client : clients_by_order()) snapshot.clients.push_back(*client);
     snapshot.scratchpads = scratchpads_;
-    snapshot.pool = scratchpad_pool_;
     return snapshot;
 }
 

@@ -18,13 +18,13 @@ nlohmann::json window_entry(xcb_window_t window)
 
 } // namespace
 
-TEST_CASE("Integration: tile swaps skip stashed windows", "[integration][ipc][actions][scratchpad]")
+TEST_CASE("Integration: tile swaps skip hidden windows", "[integration][ipc][actions][scratchpad]")
 {
     auto layout = GENERATE("monocle", "master-stack");
     auto direction = GENERATE("next", "prev");
     auto extra_tile = GENERATE(false, true);
     CAPTURE(layout, direction, extra_tile);
-    auto env = TestEnvironment::create();
+    auto env = TestEnvironment::create(kHiding);
     auto& conn = env.conn;
     ipc_ok(std::string("layout set ") + layout);
 
@@ -32,7 +32,7 @@ TEST_CASE("Integration: tile swaps skip stashed windows", "[integration][ipc][ac
     auto hidden = create_window(conn, 10, 10, 200, 150);
     REQUIRE(map_until_active(conn, first));
     REQUIRE(map_until_active(conn, hidden));
-    ipc_ok("scratchpad stash");
+    hide(conn, hidden);
     REQUIRE(wait_for_active_window(conn, first));
     REQUIRE(is_hidden(conn, hidden));
 
@@ -206,37 +206,4 @@ TEST_CASE("Integration: IPC rejects malformed and oversized requests and stays r
     CHECK(send_ipc_command("version", kTimeout, "STRING") == "error request must be UTF-8 text");
     CHECK(send_ipc_command("versions", kTimeout, "UTF8_STRING", 32) == "error request must be UTF-8 text");
     CHECK(send_ipc_command("version").value_or("").starts_with("ok "));
-}
-
-TEST_CASE("Integration: pooled tiles stay tiled and consistent while hidden", "[integration][scratchpad]")
-{
-    auto env = TestEnvironment::create();
-    auto& conn = env.conn;
-    auto keep = create_window(conn, 10, 10, 200, 150);
-    auto pooled = create_window(conn, 10, 10, 200, 150);
-    REQUIRE(map_until_active(conn, keep));
-    REQUIRE(map_until_active(conn, pooled));
-
-    ipc_ok("scratchpad stash");
-    REQUIRE(wait_for_active_window(conn, keep));
-    auto hidden = window_entry(pooled);
-    CHECK(hidden.at("kind") == "tiled");
-    CHECK(hidden.at("iconic") == true);
-    CHECK(is_hidden(conn, pooled));
-
-    // Activation by a pager shows the tile in place; it stays in the pool.
-    auto active = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
-    send_client_message(conn, pooled, active, 2, XCB_CURRENT_TIME);
-    REQUIRE(wait_for_active_window(conn, pooled));
-    CHECK(window_entry(pooled).at("iconic") == false);
-    auto pool = ipc_json("scratchpad list").at("pool");
-    CHECK(pool == nlohmann::json::array({ pooled }));
-
-    // Cycling hides the visible pooled window again, then recalls it.
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, keep));
-    CHECK(window_entry(pooled).at("iconic") == true);
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, pooled));
-    CHECK(window_entry(pooled).at("kind") == "tiled");
 }

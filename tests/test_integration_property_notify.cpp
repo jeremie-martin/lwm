@@ -306,15 +306,15 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Integration: WM_HINTS rewrite does not restore a stashed window",
+    "Integration: WM_HINTS rewrite does not restore a dismissed window",
     "[integration][property][wm_hints][wm_state]"
 )
 {
-    auto test_env = TestEnvironment::create();
+    auto test_env = TestEnvironment::create(kHiding);
     auto& conn = test_env.conn;
     xcb_atom_t wm_state = intern_atom(conn.get(), "WM_STATE");
     xcb_window_t window = create_window(conn, 10, 10, 220, 160);
-    auto stashed = [&]
+    auto dismissed = [&]
     {
         return get_wm_state(conn, window, wm_state) == XCB_ICCCM_WM_STATE_ICONIC
             && has_state(conn, window, "_NET_WM_STATE_HIDDEN") && is_hidden(conn, window);
@@ -324,8 +324,8 @@ TEST_CASE(
     REQUIRE(wait_for_active_window(conn, window));
     REQUIRE(get_wm_state(conn, window, wm_state) == XCB_ICCCM_WM_STATE_NORMAL);
 
-    ipc_ok("scratchpad stash");
-    REQUIRE(wait_for_condition(stashed));
+    hide(conn, window);
+    REQUIRE(wait_for_condition(dismissed));
 
     xcb_icccm_wm_hints_t hints{ };
     hints.flags = XCB_ICCCM_WM_HINT_STATE | XCB_ICCCM_WM_HINT_X_URGENCY;
@@ -333,7 +333,7 @@ TEST_CASE(
     xcb_icccm_set_wm_hints(conn.get(), window, &hints);
     xcb_flush(conn.get());
     observe_title_after_events(conn, window);
-    REQUIRE(wait_for_condition(stashed));
+    REQUIRE(wait_for_condition(dismissed));
 }
 
 TEST_CASE(

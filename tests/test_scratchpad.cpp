@@ -58,9 +58,9 @@ TEST_CASE("A name summons a matching window that is already open before launchin
     CHECK_FALSE(launches(state, "term"));
     CHECK_FALSE(shown(state, 1));
     CHECK(state.active_window() == 3);
-    // Another name's window and stashed ones are taken.
+    // A window with another name is taken.
     state.erase(1);
-    state.stash(2);
+    test::iconic(state, 2, true);
     CHECK(launches(state, "term"));
     CHECK(launches(state, "notes"));
     CHECK_FALSE(state.toggle_scratchpad("unknown", 0));
@@ -83,41 +83,6 @@ TEST_CASE("Repeated toggles wait for a launch, then try again", "[state][scratch
     admit(state, 2, "notes");
     CHECK_FALSE(shown(state, 2));
     CHECK(state.active_window() == 1);
-}
-
-TEST_CASE("Stash dismisses whatever window is active", "[state][scratchpad]")
-{
-    auto state = pads();
-    for (xcb_window_t id : { 1, 2, 3 }) add(state, id);
-    test::focus(state, 3);
-    SECTION("Again after recalling it")
-    {
-        state.stash(3);
-        state.cycle_scratchpad_pool();
-        state.settle();
-        REQUIRE(state.active_window() == 3);
-        CHECK(shown(state, 3));
-    }
-    SECTION("While fullscreen")
-    {
-        state.fullscreen(3, true);
-        state.stash(3);
-        state.settle();
-        CHECK_FALSE(shown(state, 3));
-        state.cycle_scratchpad_pool();
-        CHECK(state.fullscreen_owner(0) == 3);
-    }
-    SECTION("A named one keeps its name") { state.claim_scratchpad(3, "term"); }
-    state.stash(3);
-    state.settle();
-    CHECK_FALSE(shown(state, 3));
-    CHECK(state.active_window() != 3);
-    CHECK(test::pooled(state, 3) == (test::claimed(state, "term") != 3));
-    // The last stashed comes back first.
-    state.stash(1);
-    state.stash(2);
-    state.cycle_scratchpad_pool();
-    CHECK(state.active_window() == 2);
 }
 
 TEST_CASE("A summoned scratchpad shows over what was fullscreen then", "[state][scratchpad][fullscreen]")
@@ -190,7 +155,7 @@ TEST_CASE("Dialogs go where their window goes", "[state][scratchpad][placement]"
     CHECK(state.require(3).workspace == 2);
     CHECK(state.require(4).monitor == 0);
     // Activating a dialog brings back the dismissed window it belongs to.
-    state.stash(2);
+    test::iconic(state, 2, true);
     state.activate(3);
     CHECK(shown(state, 2));
     CHECK(shown(state, 3));

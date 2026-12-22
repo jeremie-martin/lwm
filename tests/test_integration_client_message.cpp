@@ -376,14 +376,14 @@ TEST_CASE(
     "[integration][client_message][focus][fullscreen][user_time]"
 )
 {
-    auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
+    auto test_env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n" + kHiding);
     auto& conn = test_env.conn;
 
     xcb_atom_t net_active_window = intern_atom(conn.get(), "_NET_ACTIVE_WINDOW");
 
     xcb_window_t suppressed = create_window(conn, 80, 80, 320, 180);
     REQUIRE(map_until_active(conn, suppressed));
-    ipc_ok("scratchpad stash");
+    hide(conn, suppressed);
     REQUIRE(wait_for_state(conn, suppressed, "_NET_WM_STATE_HIDDEN"));
 
     xcb_window_t owner = create_window(conn, 10, 10, 640, 360);

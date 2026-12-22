@@ -169,16 +169,6 @@ the example the only home would leave `Config{}` zeroed for the model and tests 
 need a merge of omitted keys; instead the example shows defaults commented out and
 binds keys, and the initializers are the one home.
 
-## Keep scratchpads as slots and a pool (2026-10-06)
-
-A from-scratch study (gpt-6.1-sol, checked against the code) found that rule-assigned
-tags with one toggle command would be roughly line-neutral: client-owned membership,
-pool ranks independent of focus, pending launches and singleton occupancy would all
-move rather than disappear, and rules stop at the first match where named matching
-skips occupied slots. Only dropping launch-on-demand and dedicated recall sizing would
-save about 150 lines. Revisit if prestarted recall groups are preferred to dedicated
-launch-on-demand pads.
-
 ## Keep WM_HINTS urgency mirroring (2026-10-06)
 
 Writing urgency into the application-owned `WM_HINTS`, detecting its echo and
@@ -400,5 +390,11 @@ step with the configuration; now only names in use are recorded.
 
 Toggles wait 5 seconds after a launch because held keys repeat, so relaunching or cancelling
 on every press would launch many. That retires `scratchpad cancel-launch`. A dialog mapped
-for a dismissed window starts hidden, as it does for a window on another workspace. Slots and
-a pool stay separate records, as decided on 2026-10-06.
+for a dismissed window starts hidden, as it does for a window on another workspace.
+
+## Drop the scratchpad pool (2026-12-22)
+
+`scratchpad stash` hid whatever window was active in a pile that `scratchpad cycle` went
+through. It was never used on purpose, and its binding sat next to a scratchpad's own, so a
+slip made windows vanish. Named scratchpads cover the workflow in use; only they hide
+windows now. Revisit only for a concrete need to put arbitrary windows away.

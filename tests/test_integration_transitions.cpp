@@ -129,7 +129,7 @@ TEST_CASE(
     "[integration][transition][fullscreen][ancestry]"
 )
 {
-    auto env = TestEnvironment::create();
+    auto env = TestEnvironment::create(kHiding);
     auto& conn = env.conn;
     // Keep pointer focus from affecting explicit activation assertions.
     xcb_warp_pointer(conn.get(), XCB_NONE, conn.root(), 0, 0, 0, 0, 0, 0);
@@ -163,9 +163,9 @@ TEST_CASE(
     REQUIRE(wait_for_active_window(conn, child));
     REQUIRE(is_hidden(conn, unrelated));
 
-    // Ancestry exempts suppression; it does not prevent stashing. An
+    // Ancestry exempts suppression; it does not prevent dismissal. An
     // explicit activation must also recognize the ancestry before restoring.
-    ipc_ok("scratchpad stash");
+    hide(conn, child);
     observe_title_after_events(conn, child);
     REQUIRE(is_hidden(conn, child));
     send_client_message(conn, child, activate, 2);
@@ -587,11 +587,11 @@ TEST_CASE(
 {
     auto snapshot_kind = GENERATE("valid", "malformed", "missing");
     CAPTURE(snapshot_kind);
-    auto env = TestEnvironment::create();
+    auto env = TestEnvironment::create(kHiding);
     auto& conn = env.conn;
     auto retained = create_window(conn, 10, 10, 200, 200);
     REQUIRE(map_until_active(conn, retained));
-    ipc_ok("scratchpad stash");
+    hide(conn, retained);
     REQUIRE(is_hidden(conn, retained));
     auto withdrawn = create_window(conn, 30, 30, 250, 200);
     REQUIRE(map_until_active(conn, withdrawn));
@@ -627,11 +627,11 @@ TEST_CASE(
     "[integration][transition][adoption][restart]"
 )
 {
-    auto env = TestEnvironment::create();
+    auto env = TestEnvironment::create(kHiding);
     auto& conn = env.conn;
     auto first = create_window(conn, 10, 10, 200, 200);
     REQUIRE(map_until_active(conn, first));
-    ipc_ok("scratchpad stash");
+    hide(conn, first);
     auto clients = [&] { return ipc_json("window list"); };
     REQUIRE(wait_for_condition([&] { return clients().at("windows").size() == 1; }));
     CHECK(clients().at("windows").at(0).at("iconic") == true);
@@ -1149,7 +1149,7 @@ names = ['one', 'two']
 [[rules]]
 match = { class = '^stc$' }
 apply = { floating = true, geometry = { width = 640, height = 480 } }
-)");
+)" + kHiding);
     auto& conn = env.conn;
     auto floating = create_window(conn, 40, 50, 310, 210);
     set_window_wm_class(conn, floating, "stc", "stc");
@@ -1162,6 +1162,14 @@ apply = { floating = true, geometry = { width = 640, height = 480 } }
     REQUIRE(wait_for_window_geometry(conn, floating, 123, 87, 640, 480));
     auto normal = require_window_geometry(conn, floating);
     auto border = get_window_border_width(conn, floating);
+    if (std::string_view(reason) == "scratchpad")
+    {
+        // Joining shows it at the scratchpad's size once; only hiding is under test.
+        hide(conn, floating);
+        ipc_ok("window focus " + std::to_string(floating));
+        observe_title_after_events(conn, floating);
+        REQUIRE(require_window_geometry(conn, floating) == normal);
+    }
     drain_events(conn);
     auto fullscreen = intern_atom(conn.get(), "_NET_WM_STATE_FULLSCREEN");
     xcb_window_t peer = XCB_NONE;
@@ -1178,7 +1186,7 @@ apply = { floating = true, geometry = { width = 640, height = 480 } }
     else if (std::string_view(reason) == "workspace")
         ipc_ok("workspace switch 1");
     else
-        ipc_ok("scratchpad stash");
+        hide(conn, floating);
     REQUIRE(wait_for_condition([&] { return is_hidden(conn, floating); }));
     observe_title_after_events(conn, floating);
     auto hidden = require_window_geometry(conn, floating);
@@ -1190,7 +1198,7 @@ apply = { floating = true, geometry = { width = 640, height = 480 } }
     else if (std::string_view(reason) == "workspace")
         ipc_ok("workspace switch 0");
     else
-        ipc_ok("scratchpad cycle");
+        ipc_ok("window focus " + std::to_string(floating));
     REQUIRE(wait_for_condition([&] { return !is_hidden(conn, floating); }));
     observe_title_after_events(conn, floating);
     CHECK(require_window_geometry(conn, floating) == normal);
@@ -1236,16 +1244,16 @@ TEST_CASE("Integration: a snapshot left for another program is not adopted later
     auto conn = connect_display();
     xcb_window_t window = XCB_NONE;
     {
-        auto first = start_wm(conn);
+        auto first = start_wm(conn, kHiding);
         window = create_window(conn, 10, 10, 200, 150);
         REQUIRE(map_until_active(conn, window));
-        stash(window);
+        hide(conn, window);
         REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }));
         // The program exec'd in LWM's place ignores the handoff and exits.
         REQUIRE(send_ipc_command("exec /bin/true"));
         REQUIRE(first.wait_for_exit(std::chrono::seconds(3)));
     }
-    auto second = start_wm(conn);
+    auto second = start_wm(conn, kHiding);
     CHECK_FALSE(is_hidden(conn, window));
     CHECK_FALSE(get_window_property_string(conn.get(), conn.root(), intern_atom(conn.get(), "_LWM_RESTART")));
 }

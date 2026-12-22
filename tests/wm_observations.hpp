@@ -13,19 +13,59 @@ inline std::string ipc_ok(std::string const& command)
     return *reply;
 }
 
-// Hides a window the only way LWM hides one: focusing it and stashing it.
-inline void stash(xcb_window_t window)
-{
-    ipc_ok("window focus " + std::to_string(window));
-    ipc_ok("scratchpad stash");
-}
-
 // Sends a query that must succeed and returns its JSON value.
 inline nlohmann::json ipc_json(std::string const& command)
 {
     auto reply = ipc_ok(command);
     REQUIRE(reply.starts_with("ok "));
     return nlohmann::json::parse(reply.substr(3));
+}
+
+// Scratchpads any window can join, for tests that need hidden ones.
+inline std::string const kHiding = R"(
+[[scratchpads]]
+name = "hide-1"
+spawn = ["/bin/true"]
+match = { instance = "hide-1" }
+[[scratchpads]]
+name = "hide-2"
+spawn = ["/bin/true"]
+match = { instance = "hide-2" }
+)";
+
+// Dismisses a window as a scratchpad, keeping its mode and floating rectangle.
+// Focusing the window shows it again as it was.
+inline void hide(X11Connection& conn, xcb_window_t window)
+{
+    auto toggle = [](nlohmann::json const& entry) { ipc_ok("scratchpad toggle " + entry.at("name").get<std::string>()); };
+    ipc_ok("window focus " + std::to_string(window));
+    auto named = ipc_json("scratchpad list").at("named");
+    for (auto const& entry : named)
+        if (entry.at("window") == window)
+            return toggle(entry);
+    auto entry = std::ranges::find(named, 0, [](auto const& entry) { return entry.at("window").template get<int>(); });
+    REQUIRE(entry != named.end());
+    bool tiled = window_class(conn, window) == "tiled";
+    auto rectangle = require_window_geometry(conn, window);
+    auto name = entry->at("name").get<std::string>();
+    set_window_wm_class(conn, window, name, "Hidden");
+    REQUIRE(wait_for_condition([&] {
+        return std::ranges::any_of(ipc_json("window list").at("windows"), [&](auto const& listed)
+                                   { return listed.at("id") == window && listed.at("instance") == name; });
+    }));
+    toggle(*entry); // Joins and shows at the scratchpad's size.
+    if (tiled)
+        ipc_ok("window float");
+    else
+    {
+        uint32_t values[] = { static_cast<uint32_t>(rectangle.x), static_cast<uint32_t>(rectangle.y), rectangle.width,
+                              rectangle.height };
+        xcb_configure_window(conn.get(), window, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH
+                                 | XCB_CONFIG_WINDOW_HEIGHT, values);
+        xcb_flush(conn.get());
+        REQUIRE(wait_for_condition([&] { return get_window_geometry(conn, window) == rectangle; }));
+    }
+    toggle(*entry);
 }
 
 // Tiled members of one workspace, as `window list` reports them.

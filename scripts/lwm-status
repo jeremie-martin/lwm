@@ -1,6 +1,5 @@
 #!/bin/sh
-# LWM state for this bar's monitor: a monocle layout
-# marker and the number of windows stashed in the scratchpad pool.
+# LWM state for this bar's monitor: a monocle layout marker.
 # `lwm-status toggle` switches the focused workspace between master-stack and monocle.
 if [ "$1" = toggle ]; then
     layout=$(lwmctl workspace list | jq -r '.monitors[.focused_monitor] | .workspaces[.current_workspace].layout')
@@ -11,8 +10,4 @@ fi
 lwmctl watch | jq --unbuffered -r --arg monitor "${MONITOR:-}" '
     .workspaces as $w
     | (first($w.monitors[] | select(.name == $monitor)) // $w.monitors[$w.focused_monitor]) as $m
-    | (.windows.windows | INDEX(.id)) as $windows
-    | [.scratchpads.pool[] | $windows[tostring] | select(.iconic)] | length as $stashed
-    | [ (if $m.workspaces[$m.current_workspace].layout == "monocle" then "%{F#EC407A}[M]%{F-}" else empty end),
-        (if $stashed > 0 then "%{F#4DD0E1}[+\($stashed)]%{F-}" else empty end) ]
-    | join(" ")' | awk '$0 != last { print; fflush(); last = $0 }'
+    | if $m.workspaces[$m.current_workspace].layout == "monocle" then "%{F#EC407A}[M]%{F-}" else "" end' | awk '$0 != last { print; fflush(); last = $0 }'

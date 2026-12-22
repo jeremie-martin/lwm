@@ -171,7 +171,7 @@ TEST_CASE("A held window stays held while it can be seen", "[state][drag]")
     CHECK(frame(state, 1).width == 300);
     CHECK(state.require(1).monitor == 0);
     // Hiding it lets go.
-    state.stash(1);
+    test::iconic(state, 1, true);
     state.settle();
     CHECK_FALSE(state.drag());
     CHECK(state.require(1).iconic);

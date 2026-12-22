@@ -161,78 +161,6 @@ TEST_CASE(
     REQUIRE(wait_for_active_window(conn, tiled));
 }
 
-TEST_CASE("Integration: tiled scratchpad pool preserves prior floating geometry", "[integration][scratchpad][floating]")
-{
-    auto test_env = TestEnvironment::create(scratchpad_match_config() + "[mousebinds]\n\"super+2\" = \"window float\"\n");
-    auto& conn = test_env.conn;
-    require_xtest(conn);
-
-    xcb_atom_t net_moveresize_window = intern_atom(conn.get(), "_NET_MOVERESIZE_WINDOW");
-
-    xcb_window_t window = create_window(conn, 10, 10, 300, 220);
-    set_window_wm_class(conn, window, "pool-prior", "PoolWindow");
-    REQUIRE(map_until_active(conn, window));
-
-    auto toggle_float_at_window_center = [&]()
-    {
-        auto geometry = require_window_geometry(conn, window);
-        int16_t center_x = static_cast<int16_t>(geometry.x + geometry.width / 2);
-        int16_t center_y = static_cast<int16_t>(geometry.y + geometry.height / 2);
-        return send_mouse_chord(conn, XStringToKeysym("Super_L"), XCB_BUTTON_INDEX_2, center_x, center_y);
-    };
-
-    REQUIRE(toggle_float_at_window_center());
-
-    lwm::Geometry saved_float{ 123, 87, 345, 234 };
-    constexpr uint32_t move_resize_flags = (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11);
-    send_client_message(
-        conn,
-        window,
-        net_moveresize_window,
-        move_resize_flags,
-        static_cast<uint32_t>(saved_float.x),
-        static_cast<uint32_t>(saved_float.y),
-        saved_float.width,
-        saved_float.height
-    );
-    REQUIRE(wait_for_window_geometry(conn, window, saved_float.x, saved_float.y, saved_float.width, saved_float.height)
-    );
-
-    REQUIRE(toggle_float_at_window_center());
-    REQUIRE(wait_for_condition(
-        [&]()
-        {
-            auto geometry = get_window_geometry(conn, window);
-            return geometry.has_value() && *geometry != saved_float;
-        }
-    ));
-
-    REQUIRE(send_ipc_command("scratchpad stash") == "ok");
-    REQUIRE(wait_for_condition([&]() { return is_hidden(conn, window); }));
-
-    REQUIRE(send_ipc_command("scratchpad cycle") == "ok");
-    REQUIRE(wait_for_active_window(conn, window));
-    REQUIRE(wait_for_condition([&]() { return !is_hidden(conn, window); }));
-
-    REQUIRE(toggle_float_at_window_center());
-    lwm::Geometry final_geometry{};
-    bool restored_saved_geometry = wait_for_condition(
-        [&]()
-        {
-            auto geometry = get_window_geometry(conn, window);
-            if (!geometry)
-                return false;
-            final_geometry = *geometry;
-            return *geometry == saved_float;
-        }
-    );
-    INFO(
-        "restored floating geometry was " << final_geometry.x << "," << final_geometry.y << " " << final_geometry.width
-                                          << "x" << final_geometry.height
-    );
-    REQUIRE(restored_saved_geometry);
-}
-
 TEST_CASE("Integration: scratchpad launch failure remains retryable", "[integration][scratchpad][launch]")
 {
     auto env = TestEnvironment::create(R"(
@@ -402,101 +330,13 @@ size = { width = 0.8, height = 0.6 }
     REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }));
 }
 
-TEST_CASE(
-    "Integration: pool rotation reaches every member and survives restart and removal",
-    "[integration][scratchpad][restart][pool-rotation]"
-)
-{
-    auto env = TestEnvironment::create(scratchpad_match_config());
-    auto& conn = env.conn;
-    std::vector<xcb_window_t> windows;
-    for (int i = 0; i < 3; ++i)
-    {
-        auto window = create_window(conn, 10, 10, 240, 160);
-        windows.push_back(window);
-        REQUIRE(map_until_active(conn, window));
-        if (i == 1)
-            ipc_ok("window float");
-        ipc_ok("scratchpad stash");
-    }
-    auto expect_selected = [&](size_t index)
-    {
-        REQUIRE(wait_for_active_window(conn, windows[index]));
-        for (size_t i = 0; i < windows.size(); ++i) REQUIRE(is_hidden(conn, windows[i]) == (i != index));
-    };
-    auto cycle_to = [&](size_t index)
-    {
-        ipc_ok("scratchpad cycle");
-        expect_selected(index);
-    };
-    cycle_to(2);
-    cycle_to(1);
-
-    // The visible member, floating and then tiled, and the rotation survive restart.
-    restart_wm(conn);
-    expect_selected(1);
-    cycle_to(0);
-    restart_wm(conn);
-    expect_selected(0);
-    for (auto index : { 2, 1, 0, 2 }) cycle_to(index);
-
-    // Removing the selected entry leaves the next surviving member recallable.
-    destroy_window(conn, windows[2]);
-    REQUIRE(wait_for_condition([&] { return ipc_json("scratchpad list").at("pool").size() == 2; }));
-    windows.pop_back();
-    for (auto index : { 1, 0, 1 }) cycle_to(index);
-}
-
-TEST_CASE(
-    "Integration: pool selection survives workspace hiding and focus changes",
-    "[integration][scratchpad][pool-rotation]"
-)
-{
-    bool floating = GENERATE(false, true);
-    auto hidden_by = GENERATE("workspace", "cycle");
-    CAPTURE(floating, hidden_by);
-    auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
-    auto& conn = env.conn;
-    ipc_ok("scratchpad cycle"); // Empty pool is a no-op.
-    auto window = create_window(conn, 10, 10, 240, 160);
-    REQUIRE(map_until_active(conn, window));
-    if (floating)
-        ipc_ok("window float");
-    ipc_ok("scratchpad stash");
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, window));
-
-    if (std::string_view(hidden_by) == "workspace")
-        ipc_ok("workspace switch 1");
-    else
-        ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }));
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, window));
-    REQUIRE_FALSE(is_hidden(conn, window));
-    auto desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
-    REQUIRE(
-        wait_for_property_cardinal(conn.get(), window, desktop, std::string_view(hidden_by) == "workspace" ? 1 : 0)
-    );
-
-    // Losing focus does not advance or hide the current selection.
-    auto other = create_window(conn, 10, 10, 200, 100);
-    REQUIRE(map_until_active(conn, other));
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, window));
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }));
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, window));
-}
-
 TEST_CASE("Integration: restart hiding comes from the accepted snapshot alone", "[integration][scratchpad][restart]")
 {
-    auto env = TestEnvironment::create();
+    auto env = TestEnvironment::create(kHiding);
     auto& conn = env.conn;
     auto saved = create_window(conn, 10, 10, 200, 150);
     REQUIRE(map_until_active(conn, saved));
-    ipc_ok("scratchpad stash");
+    hide(conn, saved);
     REQUIRE(is_hidden(conn, saved));
     PausedRestart restart(conn, env.wm);
     auto graph = nlohmann::json::parse(restart.snapshot());
@@ -526,5 +366,5 @@ TEST_CASE("Integration: restart hiding comes from the accepted snapshot alone", 
     CHECK(is_hidden(conn, saved) == accepted);
     CHECK_FALSE(is_hidden(conn, newcomer));
     CHECK_FALSE(has_state(conn, newcomer, hidden));
-    CHECK(ipc_json("scratchpad list").at("pool").size() == (accepted ? 1 : 0));
+    CHECK(ipc_json("scratchpad list")["named"][0]["window"] == (accepted ? saved : 0));
 }

@@ -27,7 +27,7 @@ Paths are relative to `src/`.
 | Decoded application and pager requests | `lwm/core/requests.cpp` |
 | Layout projection and floating geometry | `lwm/core/geometry.cpp`, `floating.*`, `lwm/layout/` |
 | Pointer interactions | `lwm/core/drag.cpp` |
-| Named scratchpads and the pool | `lwm/core/scratchpad.cpp` |
+| Scratchpads | `lwm/core/scratchpad.cpp` |
 | Pure derivations used by the model | `classification.*`, `stacking.*`, `workarea.*` |
 | Command grammar and actions | `action.hpp`, `command.*` |
 | X connection, atoms and their conversions, property reads | `xconnection.hpp`, `connection.*`, `xproperty.hpp` |
@@ -112,7 +112,7 @@ Authoritative state:
 | `user_time_` | When the user last chose a window |
 | `Client::fullscreen_claim` | Fullscreen claim rank, newest highest; zero means not fullscreen |
 | `active_window` | Final selected managed window, or none |
-| `scratchpads_` and the pool | The only scratchpad membership records |
+| `scratchpads_` | The only scratchpad membership record |
 | `Client::summoned` | Rank among fullscreen claims of the last summoning; zero when dismissed |
 | `drag_` | The current pointer interaction, if any |
 
@@ -288,7 +288,7 @@ and lives only for that read of State. Descent is a walk up the managed parents,
 hidden or off-monitor ones too. `acyclic()` drops a parent link that would close a cycle
 when the property arrives, so every such walk ends and no reader handles cycles.
 
-`iconic` is an explicit hide owned by a named scratchpad or the generic pool;
+`iconic` is an explicit hide owned by a scratchpad;
 visibility is derived. Completion keeps every client mapped and moves a hidden one's
 last submitted rectangle to x 32767, right of the root, without resizing it.
 The output cache records submitted mapping and geometry; State owns visibility and
@@ -340,10 +340,8 @@ or sticky guests. A drag ends when its window can no longer be seen or becomes
 fullscreen, when its split or workspace is gone, and on topology change and restart.
 
 `scratchpads_` holds the names in use, each with its window or the time of a launch still
-waiting for one; the pool is an ordered list whose last entry is the recall target. Both
-hold ordinary clients and dismiss them with iconic state, which hides their dialogs too.
-Removing members preserves the remaining order. A toggle takes an open matching window
-before asking the shell to launch; waiting begins only after process creation succeeds.
+waiting for one. They hold ordinary clients and dismiss them with iconic state, which hides
+their dialogs too. A toggle takes an open matching window before asking the shell to launch; waiting begins only after process creation succeeds.
 `summon()` gives a window a rank from the fullscreen claim counter, so it shows over older
 claims and yields to newer ones. Claims and waiting launches survive reload and restart
 while their names survive.
@@ -399,7 +397,7 @@ keeps the idle connection until it exits. After a failed exec, main keeps the ol
 
 `State::snapshot()` stores private intent in `_LWM_RESTART`: placements, modes, hiding,
 preferences, urgency, focus ranks, workspace graphs, scratchpad
-claims, pending launches, pool order, fullscreen claims, close requests, per-client
+claims, waiting launches, fullscreen claims, close requests, per-client
 flags (borderless, desktop pin, fullscreen monitors), fixture roles with
 registration ranks, and the server order of output names that fullscreen monitor
 indices refer to; a successor whose server order differs drops those indices.

@@ -19,7 +19,7 @@ TEST_CASE("Model validation accepts reachable states with independent fullscreen
     state.fullscreen(1, true);
     test::iconic(state, 1, true);
     state.fullscreen(2, true);
-    test::pool(state, 3);
+    test::claim(state, 3);
     state.focus(2);
     CHECK_FALSE(invariants::validate(state));
 }
@@ -118,8 +118,8 @@ TEST_CASE("Generated State operation sequences preserve model invariants", "[inv
                 trace.push_back("swap");
                 break;
             case 10:
-                test::pool(state, window);
-                trace.push_back("pool");
+                test::claim(state, window);
+                trace.push_back("claim-own");
                 break;
             case 11:
                 if (auto const* name = pick(2) ? "a" : "b"; test::claimed(state, name) == XCB_NONE
@@ -147,8 +147,8 @@ TEST_CASE("Generated State operation sequences preserve model invariants", "[inv
                 break;
             }
             case 14:
-                state.stash(window);
-                trace.push_back("stash");
+                test::iconic(state, window, true);
+                trace.push_back("hide");
                 break;
             case 15:
                 test::window_type(state, window, pick(2) ? WindowType::Dialog : WindowType::Normal);
@@ -192,7 +192,7 @@ TEST_CASE("Live ownership uses the same persistent graph validation as restart",
     state.insert_fixture(2, WindowRole::Dock);
     REQUIRE_FALSE(invariants::validate(state));
     auto snapshot = state.snapshot();
-    SECTION("Pool cannot own a fixture") { snapshot.pool.push_back(2); }
+    SECTION("A name cannot own a fixture") { snapshot.scratchpads["named"].window = 2; }
     SECTION("A name cannot own an unmanaged window") { snapshot.scratchpads["named"].window = 999; }
     SECTION("A window cannot have two names")
     {

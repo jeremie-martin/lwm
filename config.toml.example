@@ -170,7 +170,6 @@ keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
 # matching window that is already open before launching. If a launched program never
 # opens one, toggling again after 5 seconds launches it again.
 # Toggle with a binding such as "super+u" = "scratchpad toggle terminal".
-# The generic pool uses "scratchpad stash" and "scratchpad cycle".
 
 # [[scratchpads]]
 # name = "terminal"

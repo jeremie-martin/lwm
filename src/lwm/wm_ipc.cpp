@@ -53,7 +53,6 @@ struct NamedView
 struct ScratchpadList
 {
     std::vector<NamedView> named;
-    std::vector<xcb_window_t> pool;
 };
 struct StateView
 {
@@ -70,7 +69,7 @@ template <typename T> std::string json(T const& value)
 
 StateView view(State const& state)
 {
-    StateView view{ { state.focused_monitor(), { } }, { state.active_window(), { } }, { { }, state.scratchpad_pool() } };
+    StateView view{ { state.focused_monitor(), { } }, { state.active_window(), { } }, { } };
     for (auto const& [m, monitor] : state.monitors() | std::views::enumerate)
     {
         std::vector<WorkspaceView> workspaces;

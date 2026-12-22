@@ -155,7 +155,7 @@ TEST_CASE("Integration: invalidating a dragged window releases the pointer", "[i
 
 TEST_CASE("Integration: tiled drops translate visible slots past iconic members", "[integration][drag]")
 {
-    auto env = TestEnvironment::create("[appearance]\npadding = 10\nborder_width = 1\n[mousebinds]\n\"super+1\" = \"move\"\n\"super+3\" = \"resize\"\n");
+    auto env = TestEnvironment::create("[appearance]\npadding = 10\nborder_width = 1\n[mousebinds]\n\"super+1\" = \"move\"\n\"super+3\" = \"resize\"\n" + kHiding);
     auto& conn = env.conn;
     std::vector<xcb_window_t> windows;
     for (int i = 0; i < 3; ++i)
@@ -174,7 +174,7 @@ TEST_CASE("Integration: tiled drops translate visible slots past iconic members"
         }
     );
     auto hidden = windows[1];
-    stash(hidden);
+    hide(conn, hidden);
     observe_title_after_events(conn, windows[0]);
     SECTION("with a sticky guest from another workspace")
     {

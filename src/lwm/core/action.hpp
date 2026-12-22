@@ -37,8 +37,6 @@ using SetLayout = Of<struct SetLayoutTag, LayoutStrategy, LayoutStrategy::Master
 using SetRatio = Of<struct SetRatioTag, double, 0.5>;
 using AdjustRatio = Of<struct AdjustRatioTag, double>;
 using ResetRatios = Of<struct ResetRatiosTag>;
-using ScratchpadStash = Of<struct ScratchpadStashTag>;
-using ScratchpadCycle = Of<struct ScratchpadCycleTag>;
 using ScratchpadToggle = Of<struct ScratchpadToggleTag, std::string>;             ///< Name
 using NotifyAttention = Of<struct NotifyAttentionTag, uint32_t>;                  ///< Window
 
@@ -64,8 +62,6 @@ using Action = std::variant<
     action::SetRatio,
     action::AdjustRatio,
     action::ResetRatios,
-    action::ScratchpadStash,
-    action::ScratchpadCycle,
     action::ScratchpadToggle,
     action::NotifyAttention>;
 

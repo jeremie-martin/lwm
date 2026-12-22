@@ -25,7 +25,7 @@ TEST_CASE(
     "[integration][placement][focus][restart]"
 )
 {
-    auto env = TestEnvironment::create(config);
+    auto env = TestEnvironment::create(config + kHiding);
     auto& conn = env.conn;
     park_pointer(conn);
     std::vector<xcb_window_t> windows;
@@ -41,7 +41,7 @@ TEST_CASE(
     // The same subsequent operations must choose the same focus after exec.
     if (GENERATE(false, true))
         restart_wm(conn);
-    stash(a);
+    hide(conn, a);
     observe_title_after_events(conn, d);
     auto desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
     SECTION("Key binding") { REQUIRE(send_key(conn, XK_F5)); }
@@ -70,7 +70,7 @@ TEST_CASE(
     REQUIRE(wait_for_active_window(conn, d));
     destroy_window(conn, d);
     REQUIRE(wait_for_active_window(conn, b));
-    stash(b);
+    hide(conn, b);
     observe_title_after_events(conn, b);
     REQUIRE(wait_for_active_window(conn, XCB_NONE));
     REQUIRE(counts() == std::pair{ 2, 0 });
@@ -124,32 +124,6 @@ TEST_CASE(
     REQUIRE(require_window_geometry(conn, c).x == require_window_geometry(conn, b).x);
     REQUIRE(require_window_geometry(conn, c).y < require_window_geometry(conn, b).y);
     REQUIRE(require_window_geometry(conn, a).x < require_window_geometry(conn, b).x);
-}
-
-TEST_CASE(
-    "Integration: classification changes preserve hidden scratchpad membership",
-    "[integration][placement][scratchpad]"
-)
-{
-    auto env = TestEnvironment::create(config);
-    auto& conn = env.conn;
-    park_pointer(conn);
-    auto w = create_window(conn, 20, 20, 200, 150);
-    set_window_type(conn, w, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG"));
-    REQUIRE(map_until_active(conn, w));
-    auto saved = require_window_geometry(conn, w);
-    ipc_ok("scratchpad stash");
-    set_window_type(conn, w, intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL"));
-    observe_title_after_events(conn, w);
-    REQUIRE(window_class(conn, w) == "floating");
-    ipc_ok("workspace switch 1");
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, w));
-    REQUIRE(tiled_count(0) == 0);
-    REQUIRE(tiled_count(1) == 0);
-    REQUIRE(window_class(conn, w) == "floating");
-    REQUIRE(require_window_geometry(conn, w) == saved);
-    REQUIRE(require_property_cardinal(conn.get(), w, intern_atom(conn.get(), "_NET_WM_DESKTOP")) == 1);
 }
 
 TEST_CASE("Integration: restart preserves a floating tile's return position", "[integration][placement][restart][tile-slot]")
@@ -283,29 +257,29 @@ TEST_CASE("Integration: startup places transient chains against the complete til
 }
 
 TEST_CASE(
-    "Integration: restart preserves representation while observing classification and restoring pool ownership",
+    "Integration: restart preserves representation while observing classification and restoring scratchpad ownership",
     "[integration][restart][placement][property][scratchpad]"
 )
 {
-    auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
+    auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n" + kHiding);
     auto& conn = env.conn;
     park_pointer(conn);
     auto parent = create_window(conn, 20, 20, 200, 150);
-    auto pooled = create_window(conn, 40, 40, 200, 150);
-    for (auto window : { parent, pooled })
+    auto dismissed = create_window(conn, 40, 40, 200, 150);
+    for (auto window : { parent, dismissed })
     {
         REQUIRE(map_until_active(conn, window));
     }
-    ipc_ok("scratchpad stash");
+    hide(conn, dismissed);
     REQUIRE(wait_for_active_window(conn, parent));
-    REQUIRE(is_hidden(conn, pooled));
+    REQUIRE(is_hidden(conn, dismissed));
     auto geometry = require_window_geometry(conn, parent);
     PausedRestart restart(conn, env.wm);
     auto utility = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_UTILITY");
     auto dialog = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_DIALOG");
     auto normal = intern_atom(conn.get(), "_NET_WM_WINDOW_TYPE_NORMAL");
     set_window_type(conn, parent, utility);
-    set_window_type(conn, pooled, utility);
+    set_window_type(conn, dismissed, utility);
     set_transient_for(conn, parent, conn.root());
     auto child = create_window(conn, 0, 0, 120, 80);
     set_window_type(conn, child, dialog);
@@ -316,9 +290,9 @@ TEST_CASE(
     REQUIRE(wait_for_window_class(conn, child, "floating"));
     CHECK(require_window_geometry(conn, parent) == geometry);
     CHECK(has_state(conn, parent, "_NET_WM_STATE_SKIP_TASKBAR"));
-    CHECK(window_class(conn, pooled) == "tiled");
-    CHECK(is_hidden(conn, pooled));
-    CHECK(ipc_json("scratchpad list").at("pool") == nlohmann::json::array({ pooled }));
+    CHECK(window_class(conn, dismissed) == "tiled");
+    CHECK(is_hidden(conn, dismissed));
+    CHECK(ipc_json("scratchpad list")["named"][0]["window"] == dismissed);
     CHECK(wait_for_active_window(conn, parent));
     auto child_geometry = require_window_geometry(conn, child);
     CHECK(child_geometry.x == geometry.x + (geometry.width - child_geometry.width) / 2);
@@ -333,11 +307,11 @@ TEST_CASE(
     set_window_type(conn, parent, normal);
     observe_title_after_events(conn, parent);
     CHECK(window_class(conn, parent) == "tiled");
-    ipc_ok("scratchpad cycle");
-    REQUIRE(wait_for_active_window(conn, pooled));
-    CHECK(window_class(conn, pooled) == "tiled");
-    CHECK_FALSE(is_hidden(conn, pooled));
-    CHECK(ipc_json("scratchpad list").at("pool") == nlohmann::json::array({ pooled }));
+    ipc_ok("window focus " + std::to_string(dismissed));
+    REQUIRE(wait_for_active_window(conn, dismissed));
+    CHECK(window_class(conn, dismissed) == "tiled");
+    CHECK_FALSE(is_hidden(conn, dismissed));
+    CHECK(ipc_json("scratchpad list")["named"][0]["window"] == dismissed);
 }
 
 TEST_CASE("Integration: restart preserves client ownership across non-client type hints",
@@ -353,7 +327,7 @@ names = ["1", "2"]
 name = "named"
 spawn = ["/bin/true"]
 match = { class = "NamedOwner" }
-)");
+)" + kHiding);
     auto& conn = env.conn;
     park_pointer(conn);
     std::vector<xcb_window_t> windows;
@@ -365,12 +339,12 @@ match = { class = "NamedOwner" }
         windows.push_back(window);
         REQUIRE(wait_for_condition([&] { return ipc_json("window list")["windows"].size() == windows.size(); }));
     }
-    auto tile = windows[0], remote = windows[1], pooled = windows[2], named = windows[3];
+    auto tile = windows[0], remote = windows[1], dismissed = windows[2], named = windows[3];
     ipc_ok("window focus " + std::to_string(remote));
     ipc_ok("window to-workspace 1");
-    ipc_ok("window focus " + std::to_string(pooled));
+    ipc_ok("window focus " + std::to_string(dismissed));
     ipc_ok("window float");
-    ipc_ok("scratchpad stash");
+    hide(conn, dismissed);
     ipc_ok("window focus " + std::to_string(tile));
     ipc_ok("window fullscreen");
     // A client that advertises dock struts still has no dock ownership.
@@ -409,7 +383,7 @@ match = { class = "NamedOwner" }
     CHECK(wait_for_active_window(conn, tile));
     CHECK(require_window_geometry(conn, tile) == geometry);
     CHECK(read_property32(conn.get(), conn.root(), workarea_atom, XCB_ATOM_CARDINAL) == workarea);
-    CHECK(is_hidden(conn, pooled));
+    CHECK(is_hidden(conn, dismissed));
     CHECK(is_hidden(conn, named));
     auto list_atom = intern_atom(conn.get(), "_NET_CLIENT_LIST");
     CHECK(get_window_property_windows(conn.get(), conn.root(), list_atom) == windows);

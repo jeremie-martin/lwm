@@ -505,14 +505,11 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Integration: named and pooled recall bring a visible window to the focused output",
+    "Integration: summoning brings a visible scratchpad to the focused output",
     "[integration][scratchpad][multioutput][.multioutput]"
 )
 {
     require_xorg();
-    auto kind = GENERATE("named", "tiled pool", "floating pool");
-    bool named = std::string_view(kind) == "named";
-    CAPTURE(kind);
     auto env = TestEnvironment::create(R"(
 [workspaces]
 names = ["1", "2"]
@@ -529,19 +526,10 @@ match = { class = "RecallNamed" }
     send_client_message(conn, conn.root(), desktop, 0);
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), desktop, 0, timeout));
     auto window = create_window(conn, 10, 10, 240, 160);
-    if (named)
-        set_window_wm_class(conn, window, "recall", "RecallNamed");
+    set_window_wm_class(conn, window, "recall", "RecallNamed");
     map_window(conn, window);
-    if (named)
-        REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }, timeout));
-    else
-    {
-        REQUIRE(wait_for_active_window(conn, window, timeout));
-        if (std::string_view(kind) == "floating pool")
-            ipc_ok("window float");
-        ipc_ok("scratchpad stash");
-    }
-    std::string recall = named ? "scratchpad toggle recall" : "scratchpad cycle";
+    REQUIRE(wait_for_condition([&] { return is_hidden(conn, window); }, timeout));
+    std::string recall = "scratchpad toggle recall";
     ipc_ok(recall);
     REQUIRE(wait_for_active_window(conn, window, timeout));
     ipc_ok("monitor focus next");

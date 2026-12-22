@@ -43,7 +43,7 @@ restart::Snapshot sample()
     snapshot.scratchpads = { { "tëxt with spaces", { 0x200 } }, { "tile", { 0x100 } }, { "pending", { XCB_NONE, 7 } } };
     snapshot.clients[1].fullscreen_monitors = FullscreenMonitors{ 0, 1, 0, 1 };
     snapshot.clients.push_back({ .id = 0x300, .monitor = 1, .mode = FloatingMode{ Geometry{ 20, 30, 80, 60 } } });
-    snapshot.pool = { 0x300 };
+    snapshot.scratchpads["own"].window = 0x300;
     snapshot.clients[0].order = 2;
     snapshot.clients[1].order = 0;
     snapshot.clients[2].order = 1;
@@ -147,7 +147,6 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
     test::focus(source, 1);
     test::focus(source, 4);
     source.claim_scratchpad(2, "term");
-    test::pool(source, 3);
     source.skip_pager(4, true);
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
@@ -167,7 +166,6 @@ TEST_CASE("State snapshots restore workspaces, order, recency and scratchpads", 
     CHECK(target.monitors()[1].current_workspace == 2);
     CHECK(target.monitors()[1].previous_workspace == 0);
     CHECK(test::claimed(target, "term") == 2);
-    CHECK(target.scratchpad_pool() == std::vector<xcb_window_t>{ 3 });
     for (auto const& [id, client] : source.clients()) CHECK(target.require(id).mru_order == client.mru_order);
     CHECK(saved.preferences.skip_pager == true);
 }
@@ -185,7 +183,7 @@ TEST_CASE("Restart wire schema directly represents domain values", "[restart][co
             "mode": {"TiledMode": {"floating": null}},
             "preferences": {"floating": null, "skip_taskbar": null, "skip_pager": null, "layer": null},
             "urgency": {"app": false, "wm": false}, "borderless": false, "desktop_pinned": false, "fullscreen_monitors": null, "mru_order": 0, "order": 0, "fullscreen_claim": 4, "summoned": 0, "iconic": false, "close_requested": false}],
-        "fixtures": [], "scratchpads": {}, "pool": []
+        "fixtures": [], "scratchpads": {}
     })");
     document["format"] = restart::format;
     auto decoded = restart::decode(document.dump());
@@ -226,6 +224,7 @@ TEST_CASE("Restart restores claim history independently of focus and adoption or
     CHECK((claim(2) < claim(3) && claim(3) < claim(1)));
 
     auto target = test::state();
+    test::configure(target, [](Config& config) { config.scratchpads = { { .name = "test-3" } }; });
     std::vector<WindowObservation> observed{
         test::observe(source.require(3)), test::observe(source.require(1)), test::observe(source.require(2))
     };
@@ -731,14 +730,9 @@ TEST_CASE("Persistent graph validation rejects scratchpad ownership before recon
     auto graph = sample();
     REQUIRE_FALSE(invariants::validate(graph));
     REQUIRE(restart::decode(restart::encode(graph)) == graph);
-    SECTION("Unmanaged pool member") { graph.pool.push_back(999); }
-    SECTION("Fixture registration is not a pool client")
-    {
-        graph.pool.push_back(0x400);
-    }
-    SECTION("Duplicate pool member") { graph.pool.push_back(graph.pool.front()); }
-    SECTION("Named and pooled claims overlap") { graph.pool.push_back(0x200); }
-    SECTION("Zero is not a pooled client") { graph.pool.push_back(XCB_NONE); }
+    SECTION("Unmanaged claim") { graph.scratchpads["own"].window = 999; }
+    SECTION("Fixture registration is not a client") { graph.scratchpads["own"].window = 0x400; }
+    SECTION("Two names claim one window") { graph.scratchpads["own"].window = 0x200; }
     SECTION("Empty named identity") { graph.scratchpads[""] = { }; }
     SECTION("Active registration is not a client")
     {
@@ -754,7 +748,7 @@ TEST_CASE("Valid ownership survives changed observations and filters vanished cl
     // Metadata updates below must not satisfy the pending launch.
     auto scratchpads = [](Config& config)
     {
-        config.scratchpads = { { .name = "named" }, { .name = "pending" } };
+        config.scratchpads = { { .name = "named" }, { .name = "pending" }, { .name = "test-2" }, { .name = "test-3" } };
         for (auto& scratchpad : config.scratchpads) scratchpad.match.class_regex.emplace("unmatched");
     };
     auto source = test::state();
@@ -762,8 +756,7 @@ TEST_CASE("Valid ownership survives changed observations and filters vanished cl
     for (xcb_window_t id : { 1, 2, 3, 4 }) add(source, id);
     source.claim_scratchpad(1, "named");
     source.scratchpad_launched("pending", 0);
-    test::pool(source, 2);
-    test::pool(source, 3);
+    test::claim(source, 3);
     test::iconic(source, 2, true);
     test::window_type(source, 4, WindowType::Dialog);
     auto graph = restart::decode(restart::encode(source.snapshot()));
@@ -787,7 +780,7 @@ TEST_CASE("Valid ownership survives changed observations and filters vanished cl
     CHECK_FALSE(target.require(4).preferences.floating);
     CHECK(test::claimed(target, "named") == 1);
     CHECK(test::waiting(target, "pending"));
-    CHECK(target.scratchpad_pool() == std::vector<xcb_window_t>{ 3 });
+    CHECK(test::claimed(target, "test-3") == 3);
     CHECK_FALSE(target.find(2));
     CHECK_FALSE(invariants::validate(target));
     // Restoration preserves saved representation. A subsequent metadata update
@@ -880,7 +873,9 @@ TEST_CASE("Only saved LWM intent restores hiding during adoption", "[restart][st
     auto source = test::state();
     add(source, 1);
     add(source, 2);
-    source.stash(2);
+    auto scratchpads = [](Config& config) { config.scratchpads = { { .name = "test-2" } }; };
+    test::configure(source, scratchpads);
+    test::iconic(source, 2, true);
     source.settle();
     auto snapshot = restart::decode(restart::encode(source.snapshot()));
     REQUIRE(snapshot);
@@ -893,12 +888,13 @@ TEST_CASE("Only saved LWM intent restores hiding during adoption", "[restart][st
     auto newcomer = visible;
     newcomer.id = 3;
     auto target = test::state();
+    test::configure(target, scratchpads);
     target.restore(*snapshot);
     target.adopt({ visible, hidden, newcomer });
     target.settle();
     CHECK_FALSE(target.require(1).iconic);
     CHECK(target.require(2).iconic);
-    CHECK(test::pooled(target, 2));
+    CHECK(test::claimed(target, "test-2") == 2);
     CHECK_FALSE(target.require(3).iconic);
     CHECK(target.visible(target.require(3)));
     CHECK_FALSE(invariants::validate(target));
@@ -933,12 +929,15 @@ TEST_CASE("Restart rejects hidden clients without addressable ownership", "[rest
 {
     auto saved = sample();
     REQUIRE(restart::decode(restart::encode(saved)));
-    SECTION("Removed named claim") { saved.clients[0].iconic = true;
-        saved.scratchpads["tile"].window = XCB_NONE; }
-    SECTION("Removed pool membership")
+    SECTION("Claim that lost its window")
+    {
+        saved.clients[0].iconic = true;
+        saved.scratchpads["tile"].window = XCB_NONE;
+    }
+    SECTION("Removed claim")
     {
         saved.clients[2].iconic = true;
-        saved.pool.clear();
+        saved.scratchpads.erase("own");
     }
     SECTION("Unaddressable named claim") { saved.scratchpads["tile\n"] = { }; }
     CHECK_FALSE(restart::decode(restart::encode(saved)));

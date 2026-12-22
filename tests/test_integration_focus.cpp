@@ -559,7 +559,7 @@ TEST_CASE(
     "[integration][focus][sticky]"
 )
 {
-    auto test_env = TestEnvironment::create();
+    auto test_env = TestEnvironment::create(kHiding);
     auto& conn = test_env.conn;
 
     xcb_atom_t net_wm_desktop = intern_atom(conn.get(), "_NET_WM_DESKTOP");
@@ -580,9 +580,9 @@ TEST_CASE(
     REQUIRE(wait_for_active_window(conn, sticky));
     REQUIRE(wait_for_property_cardinal(conn.get(), conn.root(), intern_atom(conn.get(), "_NET_CURRENT_DESKTOP"), 0));
 
-    SECTION("Stashing the visible sticky window")
+    SECTION("Dismissing the visible sticky window")
     {
-        ipc_ok("scratchpad stash");
+        hide(conn, sticky);
         REQUIRE(wait_for_state(conn, sticky, "_NET_WM_STATE_HIDDEN"));
     }
     SECTION("Removing sticky from the off-workspace active window")

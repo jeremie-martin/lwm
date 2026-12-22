@@ -170,7 +170,7 @@ TEST_CASE("lwmctl validates commands and offers help without a display", "[ipc][
         CHECK(result->exit_code == 0);
         CHECK(result->stderr_text.empty());
         CHECK(result->stdout_text.find("workspace switch N") != std::string::npos);
-        CHECK(result->stdout_text.find("scratchpad stash") == std::string::npos);
+        CHECK(result->stdout_text.find("scratchpad toggle") == std::string::npos);
     }
 }
 
@@ -246,7 +246,7 @@ TEST_CASE("lwmctl offers local help and preserves option-like names after double
     CHECK(help->exit_code == 0);
     CHECK(help->stderr_text.empty());
     CHECK(help->stdout_text.find("workspace switch N") != std::string::npos);
-    CHECK(help->stdout_text.find("scratchpad stash") == std::string::npos);
+    CHECK(help->stdout_text.find("scratchpad toggle") == std::string::npos);
     FakeWm wm("ok");
     auto result = run_command(lwmctl_executable_path(), { "--", "scratchpad", "toggle", "--help" });
     REQUIRE(result);

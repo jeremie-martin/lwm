@@ -10,7 +10,7 @@
 // incompatible formats are rejected rather than migrated.
 namespace lwm::restart {
 
-inline constexpr uint32_t format = 25; // Bump when the snapshot schema changes.
+inline constexpr uint32_t format = 26; // Bump when the snapshot schema changes.
 
 struct Snapshot
 {
@@ -22,7 +22,6 @@ struct Snapshot
     std::vector<ClientIntent> clients; ///< Registration order
     std::vector<FixtureIntent> fixtures; ///< Established roles and registration ranks
     Scratchpads scratchpads;
-    std::vector<xcb_window_t> pool;
 
     bool operator==(Snapshot const&) const = default;
 };

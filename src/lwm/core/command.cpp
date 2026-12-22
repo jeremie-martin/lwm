@@ -112,8 +112,6 @@ constexpr CommandSpec specs[] = {
     takes<MoveToWorkspace, integer<false>>("window to-workspace N", "move the active window to workspace N"),
     fixed<MoveToMonitor, 1>("window to-monitor next", "move the active window to the next monitor"),
     fixed<MoveToMonitor, -1>("window to-monitor prev", "move the active window to the previous monitor"),
-    fixed<ScratchpadStash>("scratchpad stash", "stash the active window"),
-    fixed<ScratchpadCycle>("scratchpad cycle", "cycle the scratchpad pool"),
     takes<ScratchpadToggle, text>("scratchpad toggle NAME", "toggle a named scratchpad"),
     fixed<Query, Query::ScratchpadList>("scratchpad list", "print scratchpads as JSON"),
 };

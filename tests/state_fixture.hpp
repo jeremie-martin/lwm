@@ -70,24 +70,19 @@ inline void focus(State& state, xcb_window_t id)
     state.settle();
 }
 
-// Hiding is reachable only through scratchpad ownership, including fullscreen
-// clients.
+// Hiding is reachable only through scratchpad ownership. Each window gets a name of its
+// own, which lasts until the next configuration.
+inline void claim(State& state, xcb_window_t id)
+{
+    if (!state.is_scratchpad(id))
+        state.claim_scratchpad(id, "test-" + std::to_string(id));
+}
 inline void iconic(State& state, xcb_window_t id, bool enabled)
 {
-    if (enabled && !state.is_scratchpad(id))
-        state.stash(id);
+    if (enabled)
+        claim(state, id);
     state.iconic(id, enabled);
 }
-
-// A pooled window that is showing.
-inline void pool(State& state, xcb_window_t id)
-{
-    if (state.is_scratchpad(id))
-        return;
-    state.stash(id);
-    state.iconic(id, false);
-}
-inline bool pooled(State const& state, xcb_window_t id) { return std::ranges::contains(state.scratchpad_pool(), id); }
 
 // The window a scratchpad name holds, if any, and whether it waits for a launch.
 inline xcb_window_t claimed(State const& state, std::string_view name)

@@ -102,10 +102,8 @@ Cycling fails when no window is eligible.
 | `window swap next` / `window swap prev` | swap the selected workspace tile with its neighbor; in monocle, focus the neighbor instead; no-op if unavailable |
 | `window to-workspace N` | move the active window to workspace `N` of its monitor |
 | `window to-monitor next` / `window to-monitor prev` | move the active window to the adjacent monitor |
-| `scratchpad stash` | dismiss the active window; one without a scratchpad name goes on top of the generic pool |
-| `scratchpad cycle` | cycle the generic pool |
 | `scratchpad toggle NAME` | summon, dismiss, or launch a named scratchpad |
-| `scratchpad list` | named and generic scratchpad state as JSON |
+| `scratchpad list` | scratchpad state as JSON |
 
 A restart requested while LWM is already stopping fails with `lwm is stopping`;
 losing the screen to another window manager turns a pending restart into an exit.
@@ -125,12 +123,10 @@ launch again. A late matching window is still summoned. Unknown names are reject
 Declared names must survive command parsing unchanged: no leading/trailing whitespace, line breaks or NUL, and
 the longest name-bearing command must remain shorter than 4096 bytes.
 
-Summoning relocates a window, with its dialogs, to the focused monitor's current workspace;
-named clients float at their configured size and pooled clients keep their mode and offset.
-It shows over a window that is already fullscreen, until something becomes fullscreen
-later. Dismissing hides a window and its dialogs. Cycling summons an invisible or remote
-pool target and focuses an inactive local one; an active local target is dismissed and
-rotated to the front before the next is summoned, so a one-window pool toggles.
+Summoning relocates a scratchpad, with its dialogs, to the focused monitor's current
+workspace, floating at its configured size. It shows over a window that is already
+fullscreen, until something becomes fullscreen later. Toggling a visible scratchpad focuses
+it, or dismisses it when it is active or refuses focus. Dismissing hides its dialogs too.
 
 ## JSON results
 
@@ -187,13 +183,11 @@ windows.
 
 ```json
 {
-  "named": [{"name": "terminal", "window": 123456, "pending": false}],
-  "pool": [234567]
+  "named": [{"name": "terminal", "window": 123456, "pending": false}]
 }
 ```
 
-A named entry uses `window: 0` when it has not claimed a window. The pool array is
-ordered by recall rotation, with its current target last.
+A named entry uses `window: 0` when it has not claimed a window.
 
 All window values are X11 window IDs. Monitor and workspace indices are zero-based
 runtime indices; none of these identifiers are persistent.

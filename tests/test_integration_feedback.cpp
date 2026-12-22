@@ -64,9 +64,9 @@ public:
 TEST_CASE("Integration: hiding does not provoke delayed application resize feedback",
           "[integration][feedback][geometry][fullscreen][workspace][scratchpad]")
 {
-    auto hiding = GENERATE("sibling fullscreen", "workspace", "scratchpad pool");
+    auto hiding = GENERATE("sibling fullscreen", "workspace", "scratchpad");
     CAPTURE(hiding);
-    auto env = TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n");
+    auto env = TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n" + kHiding);
     auto& connection = env.conn;
     auto peer = create_window(connection, 20, 30, 400, 300);
     REQUIRE(map_until_active(connection, peer));
@@ -86,7 +86,7 @@ TEST_CASE("Integration: hiding does not provoke delayed application resize feedb
     else if (std::string_view(hiding) == "workspace")
         ipc_ok("workspace switch 1");
     else
-        stash(window);
+        hide(connection, window);
     application.collect();
 
     if (std::string_view(hiding) == "sibling fullscreen")
@@ -94,7 +94,7 @@ TEST_CASE("Integration: hiding does not provoke delayed application resize feedb
     else if (std::string_view(hiding) == "workspace")
         ipc_ok("workspace switch 0");
     else
-        ipc_ok("scratchpad cycle");
+        ipc_ok("window focus " + std::to_string(window));
     application.collect();
     application.dispatch_delayed_feedback();
 

@@ -145,8 +145,7 @@ bool scratchpad_list_has_documented_shape(JsonValue const& value)
     return has_json_fields(
                value,
                {
-                   { "named", JsonValue::value_t::array },
-                   {  "pool", JsonValue::value_t::array }
+                   { "named", JsonValue::value_t::array }
     }
            )
         && has_object_array_fields(
@@ -157,8 +156,7 @@ bool scratchpad_list_has_documented_shape(JsonValue const& value)
                    { "window", JsonValue::value_t::number_unsigned },
                    { "pending", JsonValue::value_t::boolean },
                }
-        )
-        && has_typed_array(value, "pool", JsonValue::value_t::number_unsigned);
+        );
 }
 
 } // namespace
@@ -350,7 +348,6 @@ match = { class = "ScratchpadClass" }
     xcb_window_t window = create_window(conn, 10, 10, 200, 150);
     REQUIRE(map_until_active(conn, window));
 
-    ipc_ok("scratchpad stash");
     REQUIRE(workspace_list_has_documented_shape(ipc_json("workspace list")));
     REQUIRE(window_list_has_documented_shape(ipc_json("window list")));
     REQUIRE(scratchpad_list_has_documented_shape(ipc_json("scratchpad list")));
@@ -401,7 +398,7 @@ names = ["1", "2"]
 
 TEST_CASE("Integration: workspace, fullscreen, scratchpad and restart transitions compose", "[integration][sequence][restart]")
 {
-    auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n");
+    auto env = TestEnvironment::create("[workspaces]\nnames = [\"1\", \"2\"]\n" + kHiding);
     auto& conn = env.conn;
     xcb_window_t a = create_window(conn, 20, 20, 200, 200);
     xcb_window_t b = create_window(conn, 40, 40, 200, 200);
@@ -435,11 +432,11 @@ TEST_CASE("Integration: workspace, fullscreen, scratchpad and restart transition
                 return geometry && geometry->x > 0;
             }
         ));
-        ipc_ok(iteration == 0 ? "scratchpad stash" : "scratchpad cycle");
+        hide(conn, b);
         REQUIRE(wait_for_condition([&] { return !visible(b); }));
         ipc_ok("workspace switch 0");
         REQUIRE(wait_for_active_window(conn, a));
-        ipc_ok("scratchpad cycle");
+        ipc_ok("scratchpad toggle hide-1");
         REQUIRE(wait_for_active_window(conn, b));
         REQUIRE(wait_for_condition([&] { return visible(a) && visible(b); }));
         restart_wm(conn);
@@ -495,8 +492,8 @@ TEST_CASE("Integration: restart consumes its handoff and rejects damaged snapsho
     SECTION("Current format with trailing data") { snapshot += "{}"; }
     SECTION("Current format with conflicting scratchpad ownership")
     {
-        graph["scratchpads"] = { { "saved", { { "window", first }, { "launched", 0 } } } };
-        graph["pool"] = JsonValue::array({ first });
+        JsonValue claim{ { "window", first }, { "launched", 0 } };
+        graph["scratchpads"] = { { "one", claim }, { "two", claim } };
         snapshot = graph.dump();
     }
     restart.replace_snapshot(snapshot);
@@ -625,7 +622,7 @@ TEST_CASE(
 )
 {
     auto env =
-        TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n[[rules]]\napply = { floating = true }\n");
+        TestEnvironment::create("[workspaces]\nnames = ['one', 'two']\n[[rules]]\napply = { floating = true }\n" + kHiding);
     auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 65535, 150);
     REQUIRE(map_until_active(conn, window));
@@ -633,7 +630,7 @@ TEST_CASE(
     auto border = get_window_border_width(conn, window);
     REQUIRE(normal.width > 20000);
     SECTION("Workspace visibility") { ipc_ok("workspace switch 1"); }
-    SECTION("Scratchpad visibility") { ipc_ok("scratchpad stash"); }
+    SECTION("Scratchpad visibility") { hide(conn, window); }
     REQUIRE(is_hidden(conn, window));
     auto attributes =
         lwm::reply(xcb_get_window_attributes_reply(conn.get(), xcb_get_window_attributes(conn.get(), window), nullptr));
@@ -646,16 +643,14 @@ TEST_CASE(
     CHECK(require_window_geometry(conn, window) == normal);
     CHECK(get_window_border_width(conn, window) == border);
     // ICCCM synthetic withdrawal alone withdraws a hidden client.
-    ipc_ok("scratchpad stash");
-    // A recalled pool member is already pooled; cycle hides its active target.
-    if (!is_hidden(conn, window))
-        ipc_ok("scratchpad cycle");
+    hide(conn, window);
     REQUIRE(is_hidden(conn, window));
     send_withdrawal(conn, window);
     xcb_flush(conn.get());
     REQUIRE(wait_for_condition([&] { return ipc_json("window list").at("windows").empty(); }));
     CHECK(require_window_geometry(conn, window) == normal);
     CHECK(get_window_border_width(conn, window) == border);
+    set_window_wm_class(conn, window, "plain", "Plain"); // A scratchpad nobody asked for would start hidden.
     REQUIRE(map_until_active(conn, window));
     CHECK_FALSE(is_hidden(conn, window));
     CHECK(require_window_geometry(conn, window) == normal);
@@ -667,19 +662,19 @@ TEST_CASE(
     "[integration][restart][malformed][visibility]"
 )
 {
-    auto env = TestEnvironment::create("[workspaces]\nnames = ['one']\n[[rules]]\napply = { floating = true }\n");
+    auto env = TestEnvironment::create("[workspaces]\nnames = ['one']\n[[rules]]\napply = { floating = true }\n" + kHiding);
     auto& conn = env.conn;
     auto window = create_window(conn, 10, 10, 65535, 150);
     REQUIRE(map_until_active(conn, window));
     auto normal = require_window_geometry(conn, window);
-    ipc_ok("scratchpad stash");
+    hide(conn, window);
     REQUIRE(is_hidden(conn, window));
     PausedRestart restart(conn, env.wm);
     CHECK_FALSE(is_hidden(conn, window));
     CHECK(require_window_geometry(conn, window) == normal);
     auto graph = JsonValue::parse(restart.snapshot());
     REQUIRE(graph.at("clients").at(0).at("iconic") == true);
-    graph["pool"] = JsonValue::array();
+    graph["scratchpads"] = JsonValue::object();
     restart.replace_snapshot(graph.dump());
     restart.resume();
     REQUIRE(wait_for_active_window(conn, window));
@@ -690,13 +685,13 @@ TEST_CASE(
 
 TEST_CASE("Integration: transferring WM ownership restores hidden client geometry", "[integration][visibility][ownership]")
 {
-    auto env = TestEnvironment::create("[workspaces]\nnames = ['one']\n[[rules]]\napply = { floating = true }\n");
+    auto env = TestEnvironment::create("[workspaces]\nnames = ['one']\n[[rules]]\napply = { floating = true }\n" + kHiding);
     auto& conn = env.conn;
     auto window = create_window(conn, 20, 30, 400, 300);
     REQUIRE(map_until_active(conn, window));
     auto normal = require_window_geometry(conn, window);
     auto border = get_window_border_width(conn, window);
-    ipc_ok("scratchpad stash");
+    hide(conn, window);
     REQUIRE(is_hidden(conn, window));
     auto successor = create_window(conn, 0, 0, 1, 1);
     xcb_set_selection_owner(conn.get(), successor, intern_atom(conn.get(), "WM_S0"), XCB_CURRENT_TIME);
@@ -712,7 +707,7 @@ TEST_CASE("Integration: transferring WM ownership restores hidden client geometr
 
 TEST_CASE("Integration: crash recovery shows clients the predecessor hid", "[integration][adoption][visibility]")
 {
-    std::string config = "[workspaces]\nnames = ['one', 'two']\n[[rules]]\napply = { floating = true }\n";
+    std::string config = "[workspaces]\nnames = ['one', 'two']\n[[rules]]\napply = { floating = true }\n" + kHiding;
     auto env = TestEnvironment::create(config);
     auto& conn = env.conn;
     auto window = create_window(conn, 100, 90, 320, 220);
@@ -720,7 +715,7 @@ TEST_CASE("Integration: crash recovery shows clients the predecessor hid", "[int
     auto normal = require_window_geometry(conn, window);
     auto border = get_window_border_width(conn, window);
     SECTION("NormalState client on an inactive workspace") { ipc_ok("workspace switch 1"); }
-    SECTION("IconicState scratchpad client") { ipc_ok("scratchpad stash"); }
+    SECTION("IconicState scratchpad client") { hide(conn, window); }
     REQUIRE(is_hidden(conn, window));
     REQUIRE(kill(env.wm.pid(), SIGKILL) == 0);
     auto status = env.wm.wait_for_exit(kTimeout);
@@ -790,12 +785,12 @@ TEST_CASE("Integration: a window reparented before LWM maps it leaves management
 
 TEST_CASE("Integration: window requests queued behind a restart reach the successor", "[integration][restart][adoption]")
 {
-    auto env = TestEnvironment::create();
+    auto env = TestEnvironment::create(kHiding);
     auto& conn = env.conn;
     auto* c = conn.get();
     auto withdrawn = create_window(conn, 10, 10, 200, 150);
     REQUIRE(map_until_active(conn, withdrawn));
-    stash(withdrawn);
+    hide(conn, withdrawn);
     REQUIRE(is_hidden(conn, withdrawn));
     auto previous = wm_instance(conn);
     REQUIRE(previous);

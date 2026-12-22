@@ -259,10 +259,9 @@ public:
     void adjust_ratio(double delta);
     void reset_ratios(size_t monitor);
 
-    // Scratchpads: windows summoned to the current workspace and dismissed. The names in
-    // use and the pool of stashed windows are the only membership records.
+    // Scratchpads: named windows summoned to the current workspace and dismissed. The
+    // names in use are the only membership record.
     Scratchpads const& scratchpads() const { return scratchpads_; }
-    std::vector<xcb_window_t> const& scratchpad_pool() const { return scratchpad_pool_; }
     bool is_scratchpad(xcb_window_t id) const;
     void claim_scratchpad(xcb_window_t id, std::string const& name);
     // Summons, focuses or dismisses the named window, taking a matching one that is
@@ -270,10 +269,6 @@ public:
     // launch, unless a recent launch may still open its window.
     std::expected<ScratchpadConfig const*, std::string> toggle_scratchpad(std::string_view name, int64_t now);
     void scratchpad_launched(std::string const& name, int64_t now);
-    // Dismisses a window; one without a scratchpad name goes on top of the pool.
-    void stash(xcb_window_t id);
-    // Recall or focus the pool target; an active local target rotates the pool.
-    void cycle_scratchpad_pool();
 
     // Pointer interactions. A click that never moves changes nothing but focus.
     std::optional<Drag> const& drag() const { return drag_; }
@@ -306,7 +301,6 @@ private:
     Fixtures fixtures_;
     std::vector<Monitor> monitors_;
     Scratchpads scratchpads_;
-    std::vector<xcb_window_t> scratchpad_pool_;
     xcb_window_t active_window_ = XCB_NONE;
     size_t focused_monitor_ = 0;
     std::optional<uint32_t> focus_choice_; ///< A focus to commit, with its timestamp or zero for the latest input
@@ -395,8 +389,7 @@ private:
     // Scratchpads
     ScratchpadConfig const* match_scratchpad(Client const& client, bool waiting_only = false) const;
     bool claim_waiting_scratchpad(xcb_window_t id);
-    bool toggle_summoned(xcb_window_t id, ScratchpadConfig const* config = nullptr);
-    void summon(xcb_window_t id, ScratchpadConfig const* config = nullptr);
+    void summon(xcb_window_t id, ScratchpadConfig const& config);
     void release_scratchpad(xcb_window_t id);
     void reconcile_scratchpads();
 

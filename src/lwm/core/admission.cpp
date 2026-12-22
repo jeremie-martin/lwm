@@ -137,7 +137,6 @@ void State::restore(restart::Snapshot const& snapshot)
     focused_monitor_ = snapshot.focused_monitor;
     active_window_ = snapshot.active;
     scratchpads_ = snapshot.scratchpads;
-    scratchpad_pool_ = snapshot.pool;
 }
 
 // Startup registers the complete scene before any placement, so every dock
