@@ -22,6 +22,24 @@ WindowRole State::role(WindowObservation const& window) const
     return classify_window_type(window.properties.type, window.properties.transient_for != XCB_NONE).role;
 }
 
+// Parents of managed clients form a forest: a link that would close a cycle is
+// ignored, so walking up from any client ends. A cycle can only appear with the
+// link of the client being registered or changed.
+WindowProperties State::acyclic(xcb_window_t id, WindowProperties properties) const
+{
+    for (auto parent = properties.transient_for; parent != XCB_NONE;)
+    {
+        if (parent == id)
+        {
+            properties.transient_for = XCB_NONE;
+            break;
+        }
+        auto const* client = find(parent);
+        parent = client ? client->transient_for : xcb_window_t{ XCB_NONE };
+    }
+    return properties;
+}
+
 // The first matching rule supplies every action.
 std::optional<RuleActions> State::matching_rule(Client const& client) const
 {
@@ -37,7 +55,7 @@ ScratchpadConfig const* State::install(WindowObservation const& window, uint64_t
                          .workspace = monitors_[focused_monitor_].current_workspace,
                          .fullscreen_monitors = window.fullscreen_monitors,
                          .order = order };
-    Client client{ intent, window.properties };
+    Client client{ intent, acyclic(window.id, window.properties) };
     client.rule = matching_rule(client);
     auto natural = default_floating(client);
     // Live scratchpad matches start hidden and floating, so they neither tile
@@ -148,7 +166,7 @@ void State::adopt(std::vector<WindowObservation> const& windows, std::optional<s
             // Only these application properties supersede saved intent. Idempotent
             // fullscreen assignment retains a surviving claim's original priority.
             auto& client = edit(id);
-            static_cast<WindowProperties&>(client) = window.properties;
+            static_cast<WindowProperties&>(client) = acyclic(id, window.properties);
             client.rule = matching_rule(client);
             auto const& states = window.states;
             sticky(id, states.has(WindowState::Sticky) || window.desktop == STICKY_DESKTOP);
@@ -351,6 +369,7 @@ void State::reapply_rules()
 void State::describe(xcb_window_t id, WindowProperties properties)
 {
     auto& client = clients_.at(id);
+    properties = acyclic(id, std::move(properties));
     bool reparented = properties.transient_for != client.transient_for;
     bool reclassified = reparented || properties.type != client.type;
     bool renamed = std::tie(properties.name, properties.wm_class, properties.wm_class_name)

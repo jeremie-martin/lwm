@@ -325,12 +325,11 @@ TEST_CASE("Fullscreen ancestry terminates on missing parents and cycles", "[stat
     state.fullscreen(1, false);
     CHECK_FALSE(state.suppressed(state.require(4)));
     state.fullscreen(1, true);
-    // Even a cycle containing the owner grants an exemption when the walk
-    // reaches it. Hints remain intact; stacking resolves ordering separately.
+    // The link that would close a cycle is ignored; the others keep their meaning.
     test::transient(state, 2, 1);
     test::transient(state, 1, 4);
     CHECK_FALSE(state.suppressed(state.require(4)));
-    CHECK(state.require(1).transient_for == 4);
+    CHECK(state.require(1).transient_for == XCB_NONE);
 }
 
 TEST_CASE(

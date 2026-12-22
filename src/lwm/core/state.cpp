@@ -183,29 +183,15 @@ xcb_window_t State::fullscreen_owner(size_t monitor) const
     return owner ? owner->id : XCB_NONE;
 }
 
-// A new path starts suppressed, so revisiting it ends a disconnected cycle.
-// Reaching the owner or a known descendant exempts the entire path.
-bool State::View::suppressed(Client const& client)
+// A fullscreen window keeps its dialogs, and theirs, on screen.
+bool State::View::suppressed(Client const& client) const
 {
     if (owner == XCB_NONE)
         return false;
-    std::vector<bool*> path;
-    for (auto* node = &client; node->id != owner;)
-    {
-        if (node->transient_for == XCB_NONE)
-            return true;
-        auto [it, fresh] = exemptions.try_emplace(node->id, false);
-        if (it->second)
-            break;
-        if (!fresh)
-            return true;
-        path.push_back(&it->second);
-        node = state.find(node->transient_for);
-        if (!node)
-            return true;
-    }
-    for (auto* exempt : path) *exempt = true;
-    return false;
+    for (auto const* node = &client; node; node = state.find(node->transient_for))
+        if (node->id == owner)
+            return false;
+    return true;
 }
 
 // Focus
@@ -230,7 +216,7 @@ void State::focus_fallback(size_t monitor, bool record_user_time)
     select_focus(fallback(monitor), 0, record_user_time);
 }
 
-xcb_window_t State::View::preferred_tile()
+xcb_window_t State::View::preferred_tile() const
 {
     auto const& current = state.monitors_[monitor].current();
     if (current.preferred_tile != XCB_NONE && focusable(state.require(current.preferred_tile)))

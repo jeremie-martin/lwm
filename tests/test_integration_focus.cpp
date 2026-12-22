@@ -908,12 +908,12 @@ TEST_CASE(
     set_transient_for(conn, b, c);
     require_order({ c, b, a });
     set_transient_for(conn, c, a);
-    // a is the lowest base-ranked cycle member; ignore only its parent edge.
-    require_order({ a, c, b });
+    // The link that would close the cycle is ignored.
+    require_order({ c, b, a });
     for (int i = 0; i < 3; ++i)
     {
         ipc_ok("window focus " + std::to_string(c));
-        require_order({ a, c, b });
+        require_order({ c, b, a });
     }
     set_transient_for(conn, b, b);
     require_order({ b, a, c });

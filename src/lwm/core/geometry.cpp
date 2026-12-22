@@ -24,7 +24,7 @@ std::vector<xcb_window_t> State::workspace_tiles(size_t monitor, size_t workspac
     return windows;
 }
 
-std::vector<xcb_window_t> State::View::tiles()
+std::vector<xcb_window_t> State::View::tiles() const
 {
     return state.workspace_tiles(
         monitor,

@@ -284,9 +284,9 @@ and acknowledges every outstanding ConfigureRequest, always with the model recta
 A client is in view when it is not iconic and is sticky or on its monitor's current
 workspace. The newest fullscreen claim in view owns its monitor and suppresses other normal
 clients except its managed transient descendants. Each monitor view resolves its owner once
-and shares parent walks across the clients it examines. A walk through hidden or
-off-monitor parents still counts. Revisiting an unresolved path ends a cycle.
-The view lives only for that read of State.
+and lives only for that read of State. Descent is a walk up the managed parents, through
+hidden or off-monitor ones too. `acyclic()` drops a parent link that would close a cycle
+when the property arrives, so every such walk ends and no reader handles cycles.
 
 `iconic` is an explicit hide owned by a named scratchpad or the generic pool;
 visibility is derived. Completion keeps every client mapped and moves a hidden one's
@@ -319,9 +319,8 @@ workspace, then sticky tiles, then floating clients by recency. Cycling keeps on
 order across consecutive steps and rechecks eligibility at each step.
 
 `stacking::compute_order()` derives one bottom-to-top order for clients and fixtures
-using visibility from the projected presentations. With transient constraints,
-a priority queue chooses the lowest available rank after cutting one edge per
-cycle. Otherwise a single sort suffices. [X11.md](X11.md#desktops-and-root-properties)
+using visibility from the projected presentations: one sort by rank, in which a floating
+window that ranks below its visible parent waits and goes directly above it. [X11.md](X11.md#desktops-and-root-properties)
 specifies the tiers and transient constraints. Completion reconciles a changed order,
 a forwarded restack or an explicit focus against a fresh QueryTree, moving the fewest
 siblings.

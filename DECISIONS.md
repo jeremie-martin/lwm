@@ -350,3 +350,14 @@ single monitor instead of two overlapping ones, and honors `xrandr --setmonitor`
 wide panel can be split. `State` sorts monitors left to right and derives the head
 order, where the shell used to sort and pass both. Lost: servers older than RandR 1.5
 (2015), which now fail at startup like servers without RandR.
+
+## Refuse transient cycles instead of handling them (2026-12-22)
+
+A dialog belongs to a window: it stays above it, and visible when it is fullscreen. Real
+chains are two or three deep, but LWM kept any `WM_TRANSIENT_FOR` graph and made every
+reader cope with cycles: stacking cut one edge per cycle and ran a priority queue, and
+fullscreen exemptions kept a memo per monitor view. Now the link that would close a cycle
+is ignored as it arrives, so parents form a forest, descent is a plain walk and stacking
+is one sort. Lost: a client that reverses a parent and child must clear the old link
+before setting the new one, and siblings under one outranking ancestor may order
+differently in chains three or more deep.

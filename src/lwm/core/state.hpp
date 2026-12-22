@@ -357,6 +357,7 @@ private:
     std::optional<TileSlot> detach(Client const& client);
 
     // Admission, rules and metadata
+    WindowProperties acyclic(xcb_window_t id, WindowProperties properties) const;
     std::optional<RuleActions> matching_rule(Client const& client) const;
     ScratchpadConfig const* install(WindowObservation const& window, uint64_t order, bool live);
     bool place(xcb_window_t id, SizeHints const& hints);
@@ -380,19 +381,18 @@ private:
         State const& state;
         size_t monitor;
         xcb_window_t owner;
-        std::unordered_map<xcb_window_t, bool> exemptions;
 
-        bool suppressed(Client const& client);
-        bool visible(Client const& client)
+        bool suppressed(Client const& client) const;
+        bool visible(Client const& client) const
         {
             return client.monitor == monitor && state.in_view(client) && !suppressed(client);
         }
-        bool focusable(Client const& client) { return accepts_focus(client) && visible(client); }
-        std::vector<xcb_window_t> tiles();
+        bool focusable(Client const& client) const { return accepts_focus(client) && visible(client); }
+        std::vector<xcb_window_t> tiles() const;
         // Destination preference, then recency, then reverse membership order.
-        xcb_window_t preferred_tile();
+        xcb_window_t preferred_tile() const;
     };
-    View view(size_t monitor) const { return { *this, monitor, fullscreen_owner(monitor), { } }; }
+    View view(size_t monitor) const { return { *this, monitor, fullscreen_owner(monitor) }; }
     template <typename Eligible>
     std::vector<xcb_window_t> workspace_tiles(size_t monitor, size_t workspace, Eligible eligible) const;
     Geometry fullscreen_geometry(Client const& client) const;

@@ -2,8 +2,8 @@
 #include "lwm/core/classification.hpp"
 #include <algorithm>
 #include <compare>
-#include <queue>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace lwm::stacking {
 namespace {
@@ -17,7 +17,7 @@ enum class Tier
 };
 
 // Registration ranks are unique across clients and fixtures, so this is a
-// total order. A transient constraint can delay a window but never promote it.
+// total order.
 struct Rank
 {
     bool visible;
@@ -48,80 +48,39 @@ std::vector<xcb_window_t> compute_order(State const& state, std::span<State::Pro
         auto layer = fixture.role == WindowRole::Desktop ? Tier::Desktop : Tier::Above;
         ranks.push_back({ true, layer, false, false, fixture.order, id });
     }
-    bool constrained = false;
     for (auto const& [client, presentation] : clients)
     {
         bool visible = presentation.has_value();
         auto layer = !visible && state.in_view(*client) ? Tier::Below : tier(*client);
         bool floating = !client->tiled();
         xcb_window_t parent = visible && floating ? client->transient_for : XCB_NONE;
-        constrained |= parent != XCB_NONE;
         ranks.push_back(
             { visible, layer, floating, client->id == state.active_window(), client->order, client->id, parent }
         );
     }
-    if (!constrained)
-    {
-        std::ranges::sort(ranks);
-        return std::ranges::to<std::vector>(ranks | std::views::transform(&Rank::id));
-    }
+    std::ranges::sort(ranks);
 
-    // Only visible windows participate in parent constraints. A walk that
-    // encounters its own mark frees the lowest-ranked member of that cycle.
-    struct Node
-    {
-        Rank const* rank;
-        Node* parent = nullptr;
-        Node* visited = nullptr;
-        Node* child = nullptr;
-        Node* sibling = nullptr;
-    };
-    std::vector<Node> nodes;
-    nodes.reserve(ranks.size());
-    std::unordered_map<xcb_window_t, Node*> visible;
-    visible.reserve(ranks.size());
+    // A floating window that ranks below its visible parent waits, then goes directly
+    // above it. State keeps parents acyclic, so every wait ends.
+    std::unordered_set<xcb_window_t> unplaced;
     for (auto const& rank : ranks)
-    {
-        auto& node = nodes.emplace_back(&rank);
         if (rank.visible)
-            visible.emplace(rank.id, &node);
-    }
-    for (auto& node : nodes)
-        if (auto it = visible.find(node.rank->parent); it != visible.end())
-            node.parent = it->second;
-    for (auto& start : nodes)
-    {
-        auto* node = &start;
-        while (node && !node->visited)
-        {
-            node->visited = &start;
-            node = node->parent;
-        }
-        if (!node || node->visited != &start)
-            continue;
-        auto* cut = node;
-        for (auto* p = node->parent; p != node; p = p->parent)
-            if (*p->rank < *cut->rank)
-                cut = p;
-        cut->parent = nullptr;
-    }
-    auto later = [](Node const* a, Node const* b) { return *a->rank > *b->rank; };
-    std::priority_queue<Node*, std::vector<Node*>, decltype(later)> lowest;
-    for (auto& node : nodes)
-        if (node.parent)
-            node.sibling = std::exchange(node.parent->child, &node);
-        else
-            lowest.push(&node);
-
+            unplaced.insert(rank.id);
+    std::unordered_map<xcb_window_t, std::vector<xcb_window_t>> waiting;
     std::vector<xcb_window_t> result;
-    result.reserve(nodes.size());
-    while (!lowest.empty())
+    result.reserve(ranks.size());
+    auto place = [&](this auto const& self, xcb_window_t window) -> void
     {
-        auto* node = lowest.top();
-        lowest.pop();
-        result.push_back(node->rank->id);
-        for (auto* child = node->child; child; child = child->sibling) lowest.push(child);
-    }
+        result.push_back(window);
+        unplaced.erase(window);
+        if (auto children = waiting.extract(window))
+            for (auto child : children.mapped()) self(child);
+    };
+    for (auto const& rank : ranks)
+        if (unplaced.contains(rank.parent))
+            waiting[rank.parent].push_back(rank.id);
+        else
+            place(rank.id);
     return result;
 }
 

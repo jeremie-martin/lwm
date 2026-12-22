@@ -69,55 +69,42 @@ TEST_CASE("Hidden clients precede visible clients and do not constrain visible t
     REQUIRE(scene.order() == std::vector<xcb_window_t>{ 2, 1, 3 });
 }
 
-TEST_CASE(
-    "Transient ordering matches exhaustive stable constraint ordering including every four-client cycle",
-    "[stacking][policy]"
-)
+TEST_CASE("Dialogs keep their rank or sit directly above the parent that outranks them", "[stacking][policy]")
 {
-    // Enumerate every functional graph, including missing parents, self-links,
-    // cycles with descendants, disjoint cycles and acyclic chains. An independent
-    // reachability matrix identifies cycles; exhaustive permutations define the
-    // lowest base-priority order satisfying all retained parent constraints.
+    // Every parent graph of four windows, including missing parents, self-links and
+    // cycles. Base ranks follow the IDs.
     for (unsigned graph = 0; graph < 625; ++graph)
     {
+        INFO("parent graph " << graph);
         Scene scene;
         unsigned encoded = graph;
-        bool reach[4][4]{ };
-        unsigned parents[4]{ };
-        for (unsigned i = 0; i < 4; ++i)
+        for (xcb_window_t id = 1; id <= 4; ++id, encoded /= 5)
         {
-            parents[i] = encoded % 5;
-            encoded /= 5;
-            scene.add(i + 1, true);
-            test::transient(scene.state, i + 1, parents[i] ? parents[i] : 999);
-            if (parents[i])
-                reach[i][parents[i] - 1] = true;
+            scene.add(id, true);
+            test::transient(scene.state, id, encoded % 5 ? encoded % 5 : 999);
         }
-        for (unsigned k = 0; k < 4; ++k)
-            for (unsigned i = 0; i < 4; ++i)
-                for (unsigned j = 0; j < 4; ++j) reach[i][j] |= reach[i][k] && reach[k][j];
-        for (unsigned i = 0; i < 4; ++i)
-        {
-            bool first = reach[i][i];
-            for (unsigned j = 0; j < i; ++j) first &= !(reach[i][j] && reach[j][i]);
-            if (first)
-                parents[i] = 0;
-        }
-        std::vector<xcb_window_t> expected{ 1, 2, 3, 4 };
-        bool valid;
-        do
-        {
-            valid = true;
-            for (unsigned i = 0; i < 4; ++i)
-                if (parents[i])
-                    valid &= std::ranges::find(expected, parents[i]) < std::ranges::find(expected, i + 1);
-            if (valid)
-                break;
-        } while (std::next_permutation(expected.begin(), expected.end()));
-        REQUIRE(valid);
-        INFO("parent graph " << graph);
         auto order = scene.order();
-        REQUIRE(order == expected);
+        REQUIRE(order.size() == 4);
+        auto position = [&](xcb_window_t id) { return std::ranges::find(order, id) - order.begin(); };
+        // The highest-ranked window on each path to a root carries everything below it.
+        auto carrier = [&](xcb_window_t id)
+        {
+            auto highest = id;
+            for (int steps = 0; auto const* client = scene.state.find(id); id = client->transient_for)
+            {
+                REQUIRE(++steps <= 4); // No cycle was accepted.
+                highest = std::max(highest, id);
+            }
+            return highest;
+        };
+        for (xcb_window_t id = 1; id <= 4; ++id)
+        {
+            if (auto const* parent = scene.state.find(scene.state.require(id).transient_for))
+                CHECK(position(parent->id) < position(id));
+            for (xcb_window_t other = 1; other <= 4; ++other)
+                if (carrier(id) < carrier(other))
+                    CHECK(position(id) < position(other));
+        }
     }
 }
 
